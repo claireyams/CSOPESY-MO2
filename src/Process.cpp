@@ -1,62 +1,171 @@
-// OWNER: Member 3 (Process / Instructions)
-#pragma once
-#include "Instruction.h"
-#include <atomic>
-#include <cstdint>
-#include <map>
-#include <mutex>
-#include <string>
-#include <vector>
+#include "Process.h"
+#include "MemoryManager.h"
+#include <algorithm>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
 
-enum class ProcState { READY, RUNNING, SLEEPING, FINISHED, CRASHED };
-enum class StepResult { EXECUTED, PAGE_FAULT, BUSY, FINISHED, VIOLATION };
+bool isNumber(const std::string& s); // from Instruction.cpp
 
-class Process {
-public:
-    static constexpr uint32_t SYMBOL_TABLE_SIZE = 64;   // bytes, at vaddr [0,64)
-    static constexpr int      MAX_VARS          = 32;
+static std::tm localNow() {
+    std::time_t t = std::time(nullptr);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    return tm;
+}
 
-    Process(int pid, std::string name, uint32_t memSize, std::vector<Instruction> program);
+std::string nowTimestamp() {
+    std::tm tm = localNow();
+    std::ostringstream os; os << std::put_time(&tm, "(%m/%d/%Y %I:%M:%S%p)");
+    return os.str();
+}
 
-    // Called by a CPU core once per tick. Handles delays-per-exec busy-wait,
-    // SLEEP, page faults (call MemoryManager::handlePageFault then retry).
-    StepResult step(int coreId, uint64_t delaysPerExec);
+std::string nowHMS() {
+    std::tm tm = localNow();
+    std::ostringstream os; os << std::put_time(&tm, "%H:%M:%S");
+    return os.str();
+}
 
-    // ---- getters ----
-    int pid() const { return pid_; }
-    const std::string& name() const { return name_; }
-    uint32_t memSize() const { return memSize_; }
-    size_t pc() const { return pc_; }
-    size_t totalInstructions() const { return program_.size(); }
-    ProcState state() const { return state_; }
-    void setState(ProcState s) { state_ = s; }
-    int coreId() const { return coreId_; }
-    const std::string& createdAt() const { return createdAt_; }
+static std::string toHex(uint32_t v) {
+    std::ostringstream os; os << "0x" << std::uppercase << std::hex << v;
+    return os.str();
+}
 
-    std::vector<std::string> logs();                    // for screen -r / process-smi
-    // Set when state == CRASHED (for screen -r message)
-    std::string violationTime, violationAddr;
+static uint16_t clampU16(long long v) {
+    return (uint16_t)std::clamp<long long>(v, 0, 65535);
+}
 
-private:
-    int pid_;
-    std::string name_;
-    uint32_t memSize_;
-    std::vector<Instruction> program_;   // FLATTENED (FOR loops unrolled)
-    size_t pc_ = 0;
-    std::atomic<ProcState> state_{ProcState::READY};
-    int coreId_ = -1;
-    std::string createdAt_;
-    uint64_t delayCounter_ = 0, sleepTicks_ = 0;
+Process::Process(int pid, std::string name, uint32_t memSize, std::vector<Instruction> program)
+    : pid_(pid), name_(std::move(name)), memSize_(memSize), createdAt_(nowTimestamp()) {
+    flatten(program, program_);
+}
 
-    std::map<std::string, uint32_t> symbols_;   // var name -> vaddr in [0,64)
-    std::vector<std::string> logs_;
-    std::mutex logMtx_;
+void Process::flatten(const std::vector<Instruction>& in, std::vector<Instruction>& out) {
+    for (auto& ins : in) {
+        if (ins.op == OpType::FOR) {
+            int n = ins.args.empty() ? 0 : std::stoi(ins.args[0]);
+            for (int i = 0; i < n; ++i) flatten(ins.body, out);
+        } else out.push_back(ins);
+    }
+}
 
-    StepResult execute(const Instruction& ins);   // one instruction
-    // Helpers: resolve operand (var or literal), get/declare var address.
-    bool getVarAddr(const std::string& var, uint32_t& addr, bool createIfMissing);
-    static void flatten(const std::vector<Instruction>& in, std::vector<Instruction>& out);
-};
+std::vector<std::string> Process::logs() {
+    std::lock_guard<std::mutex> lk(logMtx_);
+    return logs_;
+}
 
-std::string nowTimestamp();   // "(MM/DD/YYYY HH:MM:SSAM)"
-std::string nowHMS();         // "HH:MM:SS" for violation message
+StepResult Process::step(int coreId, uint64_t delaysPerExec) {
+    coreId_ = coreId;
+
+    // SLEEP: count down one tick at a time. state_ == SLEEPING lets the scheduler (Member 2) choose to preempt this process while it sleeps.
+    if (sleepTicks_ > 0) {
+        if (--sleepTicks_ == 0) state_ = ProcState::RUNNING;
+        return StepResult::BUSY;
+    }
+
+    if (pc_ >= program_.size()) { state_ = ProcState::FINISHED; return StepResult::FINISHED; }
+
+    // delays-per-exec busy wait: process stays on the CPU doing nothing
+    if (delayCounter_ < delaysPerExec) { ++delayCounter_; return StepResult::BUSY; }
+
+    StepResult r = execute(program_[pc_]);
+    if (r == StepResult::PAGE_FAULT) return r; // pc_ unchanged -> instruction restarts
+    if (r == StepResult::VIOLATION) { state_ = ProcState::CRASHED; return r; }
+
+    delayCounter_ = 0;
+    ++pc_;
+    if (sleepTicks_ > 0) state_ = ProcState::SLEEPING;
+    if (pc_ >= program_.size() && sleepTicks_ == 0) { state_ = ProcState::FINISHED; return StepResult::FINISHED; }
+    return StepResult::EXECUTED;
+}
+
+// symbol table lives at virtual addresses [0, 64): var i is at byte 2*i.
+bool Process::getVarAddr(const std::string& var, uint32_t& addr, bool createIfMissing) {
+    auto it = symbols_.find(var);
+    if (it != symbols_.end()) { addr = it->second; return true; }
+    if (!createIfMissing || (int)symbols_.size() >= MAX_VARS) return false;
+    addr = (uint32_t)symbols_.size() * 2;
+    symbols_[var] = addr;
+    return true;
+}
+
+// memory access wrappers
+// returns EXECUTED on success 
+StepResult Process::memRead(uint32_t addr, uint16_t& out) {
+    auto& mm = MemoryManager::get();
+    MemResult r = mm.read16(pid_, addr, out);
+    if (r == MemResult::PAGE_FAULT) { mm.handlePageFault(pid_, addr); return StepResult::PAGE_FAULT; }
+    if (r == MemResult::VIOLATION)  { violationAddr = toHex(addr); violationTime = nowHMS(); return StepResult::VIOLATION; }
+    return StepResult::EXECUTED;
+}
+
+StepResult Process::memWrite(uint32_t addr, uint16_t value) {
+    auto& mm = MemoryManager::get();
+    MemResult r = mm.write16(pid_, addr, value);
+    if (r == MemResult::PAGE_FAULT) { mm.handlePageFault(pid_, addr); return StepResult::PAGE_FAULT; }
+    if (r == MemResult::VIOLATION)  { violationAddr = toHex(addr); violationTime = nowHMS(); return StepResult::VIOLATION; }
+    return StepResult::EXECUTED;
+}
+
+// operand = literal number or variable
+// undeclared variables are auto-declared as 0 (memory is zero-filled). If the symbol table is full, an unknown var reads as 0.
+StepResult Process::resolve(const std::string& tok, uint16_t& out) {
+    if (isNumber(tok)) { out = clampU16(std::stoll(tok)); return StepResult::EXECUTED; }
+    uint32_t addr;
+    if (!getVarAddr(tok, addr, true)) { out = 0; return StepResult::EXECUTED; }
+    return memRead(addr, out);
+}
+
+StepResult Process::execute(const Instruction& ins) {
+    const auto& a = ins.args;
+    StepResult r;
+    uint16_t v1 = 0, v2 = 0;
+    uint32_t addr = 0;
+
+    switch (ins.op) {
+    case OpType::PRINT: {
+        std::string msg;
+        for (auto& part : a) {
+            if (part.size() >= 2 && part.front() == '"') msg += part.substr(1, part.size() - 2);
+            else { if ((r = resolve(part, v1)) != StepResult::EXECUTED) return r; msg += std::to_string(v1); }
+        }
+        std::lock_guard<std::mutex> lk(logMtx_);
+        logs_.push_back(nowTimestamp() + " Core:" + std::to_string(coreId_) + " \"" + msg + "\"");
+        return StepResult::EXECUTED;
+    }
+    case OpType::DECLARE:
+        if (!getVarAddr(a[0], addr, true)) return StepResult::EXECUTED; 
+        return memWrite(addr, clampU16(std::stoll(a[1])));
+
+    case OpType::ADD:
+    case OpType::SUBTRACT: {
+        if ((r = resolve(a[1], v1)) != StepResult::EXECUTED) return r;
+        if ((r = resolve(a[2], v2)) != StepResult::EXECUTED) return r;
+        if (!getVarAddr(a[0], addr, true)) return StepResult::EXECUTED;
+        long long res = ins.op == OpType::ADD ? (long long)v1 + v2 : (long long)v1 - v2;
+        return memWrite(addr, clampU16(res));
+    }
+    case OpType::SLEEP:
+        sleepTicks_ = (uint64_t)std::clamp<long long>(std::stoll(a[0]), 0, 255); 
+        return StepResult::EXECUTED;
+
+    case OpType::READ: { 
+        uint32_t src = (uint32_t)std::stoul(a[1], nullptr, 16);
+        if ((r = memRead(src, v1)) != StepResult::EXECUTED) return r;
+        if (!getVarAddr(a[0], addr, true)) return StepResult::EXECUTED;
+        return memWrite(addr, v1);
+    }
+    case OpType::WRITE: {
+        uint32_t dst = (uint32_t)std::stoul(a[0], nullptr, 16);
+        if ((r = resolve(a[1], v1)) != StepResult::EXECUTED) return r;
+        return memWrite(dst, v1);
+    }
+    case OpType::FOR:
+        return StepResult::EXECUTED;
+    }
+    return StepResult::EXECUTED;
+}
