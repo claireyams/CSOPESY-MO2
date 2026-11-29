@@ -9,8 +9,7 @@
 void Scheduler::init(const Config& c) {
     std::lock_guard<std::mutex> lk(mtx);
     cfg = c;
-    cores.assign(cfg.numCpu, nullptr);
-    quantumUsed.assign(cfg.numCpu, 0);
+    cores.assign(cfg.numCpu, Core{});
     batchCycles = 0;
 }
 
@@ -65,7 +64,7 @@ std::vector<ProcessPtr> Scheduler::allProcesses() {
 
 int Scheduler::coresUsed() {
     std::lock_guard<std::mutex> lk(mtx);
-    int n = 0; for (auto& c : cores) if (c) ++n;
+    int n = 0; for (const auto& core : cores) if (core.process) ++n;
     return n;
 }
 
@@ -106,13 +105,13 @@ void Scheduler::dispatch(int coreId) {
         allocatedPids.insert(pid);
     }
 
-    if (cores[coreId]) {
-        cores[coreId]->preempt();
-        readyQueue.push_back(std::move(cores[coreId]));
+    auto& core = cores[coreId];
+    if (core.process) {
+        core.process->preempt();
+        readyQueue.push_back(std::move(core.process));
     }
-    cores[coreId] = std::move(process);
-    cores[coreId]->dispatchTo(coreId);
-    quantumUsed[coreId] = 0;
+    core = Core{std::move(process)};
+    core.process->dispatchTo(coreId);
 }
 
 void Scheduler::clockLoop() {
@@ -121,33 +120,42 @@ void Scheduler::clockLoop() {
         {
             std::lock_guard<std::mutex> lk(mtx);
             for (int i = 0; i < cfg.numCpu && !readyQueue.empty(); ++i) {
-                if (!cores[i]) dispatch(i);
+                if (!cores[i].process) dispatch(i);
             }
 
             const bool roundRobin = cfg.scheduler == "rr";
+            if (roundRobin) {
+                // Handle arrivals at the tick boundary before any core steps.
+                for (int i = 0; i < cfg.numCpu && !readyQueue.empty(); ++i) {
+                    const auto& core = cores[i];
+                    if (core.process && core.quantumUsed == cfg.quantumCycles &&
+                        !core.retryingPageFault) {
+                        dispatch(i);
+                    }
+                }
+            }
+
             for (int i = 0; i < cfg.numCpu; ++i) {
+                auto& core = cores[i];
                 ++tickCounts.total;
-                if (!cores[i]) {
+                if (!core.process) {
                     ++tickCounts.idle;
                     continue;
                 }
 
-                const auto previousPc = cores[i]->pc();
-                StepResult r = cores[i]->step(i, cfg.delaysPerExec);
-                if (cores[i]->pc() != previousPc) ++tickCounts.active;
-                if (roundRobin && quantumUsed[i] < cfg.quantumCycles) {
-                    ++quantumUsed[i];
+                const auto previousPc = core.process->pc();
+                StepResult r = core.process->step(i, cfg.delaysPerExec);
+                if (core.process->pc() != previousPc) ++tickCounts.active;
+                if (roundRobin && core.quantumUsed < cfg.quantumCycles) {
+                    ++core.quantumUsed;
                 }
+                core.retryingPageFault = r == StepResult::PAGE_FAULT;
 
                 if (r == StepResult::FINISHED || r == StepResult::VIOLATION) {
-                    const int pid = cores[i]->pid();
+                    const int pid = core.process->pid();
                     mm.release(pid);
                     allocatedPids.erase(pid);
-                    cores[i].reset();
-                } else if (roundRobin && quantumUsed[i] == cfg.quantumCycles &&
-                           r != StepResult::PAGE_FAULT && !readyQueue.empty()) {
-                    // A replacement selected here starts stepping on the next tick.
-                    dispatch(i);
+                    core = Core{};
                 }
             }
             if (batching && ++batchCycles == cfg.batchProcessFreq) {

@@ -54,9 +54,14 @@ private:
     void generateBatchProcess();
     void dispatch(int coreId);
 
+    struct Core {
+        ProcessPtr process;
+        uint64_t quantumUsed = 0;
+        bool retryingPageFault = false;
+    };
+
     Config cfg;
-    std::vector<ProcessPtr> cores;      // nullptr = idle core
-    std::vector<uint64_t> quantumUsed;
+    std::vector<Core> cores;
     std::deque<ProcessPtr> readyQueue;
     std::vector<ProcessPtr> processes;  // everything ever created
     std::unordered_map<std::string, ProcessPtr> processesByName;
