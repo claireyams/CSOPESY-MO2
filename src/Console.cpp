@@ -3,6 +3,8 @@
 #include "Config.h"
 #include "MemoryManager.h"
 #include "Scheduler.h"
+#include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -11,6 +13,45 @@
 
 static Config g_cfg;
 
+// Group members shown in the startup header.
+static const char* GROUP_MEMBERS[] = {
+    "<Member 1 name>",
+    "<Member 2 name>",
+    "<Member 3 name>",
+    "<Member 4 name>",
+};
+
+// ---------- helpers ----------
+
+static std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+// 1024 -> "1KiB", 1048576 -> "1MiB", 100 -> "100B"
+static std::string fmtBytes(uint64_t v) {
+    if (v && v % (1024 * 1024) == 0) return std::to_string(v / (1024 * 1024)) + "MiB";
+    if (v && v % 1024 == 0)          return std::to_string(v / 1024) + "KiB";
+    return std::to_string(v) + "B";
+}
+
+static int percent(uint64_t part, uint64_t whole) {
+    return whole ? (int)(part * 100 / whole) : 0;
+}
+
+static int cpuUtil() {
+    auto& s = Scheduler::get();
+    return percent((uint64_t)s.coresUsed(), (uint64_t)s.numCores());
+}
+
+static void clearScreen() {
+#ifdef _WIN32
+    std::system("cls");
+#else
+    std::system("clear");
+#endif
+}
+
 std::vector<std::string> Console::tokenize(const std::string& s) {
     std::istringstream is(s); std::vector<std::string> t; std::string w;
     while (is >> w) t.push_back(w);
@@ -18,10 +59,20 @@ std::vector<std::string> Console::tokenize(const std::string& s) {
 }
 
 void Console::printHeader() {
-    // TODO(Member 1): reuse your MO1 ASCII header + group names
-    std::cout << "CSOPESY - Multitasking OS Emulator\n"
-              << "Type 'initialize' to start, 'exit' to quit.\n";
+    std::cout <<
+        "  ____ ____   ___  ____  _____ ______   __\n"
+        " / ___/ ___| / _ \\|  _ \\| ____/ ___\\ \\ / /\n"
+        "| |   \\___ \\| | | | |_) |  _| \\___ \\\\ V / \n"
+        "| |___ ___) | |_| |  __/| |___ ___) || |  \n"
+        " \\____|____/ \\___/|_|   |_____|____/ |_|  \n"
+        "\n"
+        "Multitasking OS Emulator with Demand Paging (MO2)\n"
+        "Developers:\n";
+    for (auto* name : GROUP_MEMBERS) std::cout << "  " << name << "\n";
+    std::cout << "\nType 'initialize' to start, 'clear' to clear the screen, 'exit' to quit.\n\n";
 }
+
+// ---------- main loop ----------
 
 void Console::run() {
     printHeader();
@@ -29,6 +80,7 @@ void Console::run() {
     while (true) {
         std::cout << "root:\\> " << std::flush;
         if (!std::getline(std::cin, line)) break;
+        line = trim(line);
         if (line == "exit") break;
         handleMain(line);
     }
@@ -40,31 +92,48 @@ void Console::handleMain(const std::string& line) {
     if (t.empty()) return;
     const std::string& cmd = t[0];
 
-    if (cmd == "initialize") { cmdInitialize(); return; }
+    if (cmd == "clear") { clearScreen(); printHeader(); return; }
+    if (cmd == "initialize") {
+        if (t.size() != 1) { std::cout << "Usage: initialize\n"; return; }
+        cmdInitialize();
+        return;
+    }
+
+    static const char* known[] = {"screen", "scheduler-start", "scheduler-stop",
+                                  "report-util", "process-smi", "vmstat"};
+    bool isKnown = std::find_if(std::begin(known), std::end(known),
+                                [&](const char* k) { return cmd == k; }) != std::end(known);
+    if (!isKnown) { std::cout << "invalid command\n"; return; }
     if (!initialized) { std::cout << "Please run 'initialize' first.\n"; return; }
 
-    if (cmd == "screen" && t.size() >= 2) {
-        if      (t[1] == "-s")  cmdScreenS(t);
-        else if (t[1] == "-c")  cmdScreenC(line);
-        else if (t[1] == "-r" && t.size() >= 3) cmdScreenR(t[2]);
-        else if (t[1] == "-ls") cmdScreenLs(std::cout);
-        else std::cout << "invalid command\n";
+    if (cmd == "screen") {
+        std::string opt = t.size() >= 2 ? t[1] : "";
+        if (opt == "-s") cmdScreenS(t);
+        else if (opt == "-c") cmdScreenC(line);
+        else if (opt == "-r") {
+            if (t.size() != 3) { std::cout << "Usage: screen -r <process_name>\n"; return; }
+            cmdScreenR(t[2]);
+        }
+        else if (opt == "-ls" && t.size() == 2) cmdScreenLs(std::cout);
+        else std::cout << "invalid command\n"
+                       << "Usage: screen -s <name> <mem> | screen -c <name> <mem> \"<instructions>\" | "
+                          "screen -r <name> | screen -ls\n";
+        return;
     }
-    else if (cmd == "scheduler-start") { Scheduler::get().startBatch(); std::cout << "Batch process generation started.\n"; }
+    if (t.size() != 1) { std::cout << "invalid command\n"; return; }
+    if      (cmd == "scheduler-start") { Scheduler::get().startBatch(); std::cout << "Batch process generation started.\n"; }
     else if (cmd == "scheduler-stop")  { Scheduler::get().stopBatch();  std::cout << "Batch process generation stopped.\n"; }
     else if (cmd == "report-util")     cmdReportUtil();
     else if (cmd == "process-smi")     cmdProcessSmi();
     else if (cmd == "vmstat")          cmdVmstat();
-    else std::cout << "invalid command\n";
 }
 
 void Console::cmdInitialize() {
-    if (initialized) {
-        std::cout << "Already initialized.\n";
-        return;
-    }
+    if (initialized) { std::cout << "Already initialized.\n"; return; }
+    Config cfg;                       // load into a fresh copy so a bad file leaves nothing half-applied
     std::string err;
-    if (!g_cfg.load("config.txt", err)) { std::cout << "Config error: " << err << "\n"; return; }
+    if (!cfg.load("config.txt", err)) { std::cout << "Config error: " << err << "\n"; return; }
+    g_cfg = cfg;
     MemoryManager::get().init(g_cfg);
     Scheduler::get().init(g_cfg);
     Scheduler::get().start();
@@ -73,44 +142,78 @@ void Console::cmdInitialize() {
               << ", " << g_cfg.maxOverallMem << " bytes / " << g_cfg.numFrames() << " frames\n";
 }
 
+// ---------- screen -s / -c / -r ----------
+
 // screen -s <name> <mem>
 void Console::cmdScreenS(const std::vector<std::string>& t) {
-    if (t.size() < 4) { std::cout << "Usage: screen -s <process_name> <process_memory_size>\n"; return; }
+    if (t.size() != 4) { std::cout << "Usage: screen -s <process_name> <process_memory_size>\n"; return; }
+    const std::string& name = t[2];
     uint64_t mem = 0;
-    try { mem = std::stoull(t[3]); } catch (...) {}
+    try { size_t used = 0; mem = std::stoull(t[3], &used); if (used != t[3].size()) mem = 0; } catch (...) {}
     if (!isValidMemSize(mem)) { std::cout << "invalid memory allocation\n"; return; }
 
-    // TODO(Member 1/3): instruction count + random program like batch processes
+    // same random program as batch processes: [min-ins, max-ins] instructions
     std::mt19937 rng{std::random_device{}()};
-    auto prog = generateRandomInstructions(g_cfg.minIns, (uint32_t)mem, t[2], rng);
-    if (!Scheduler::get().createProcess(t[2], (uint32_t)mem, std::move(prog))) {
-        std::cout << "Process " << t[2] << " already exists.\n";
+    uint64_t count = std::uniform_int_distribution<uint64_t>(g_cfg.minIns, g_cfg.maxIns)(rng);
+    auto prog = generateRandomInstructions(count, (uint32_t)mem, name, rng);
+    if (!Scheduler::get().createProcess(name, (uint32_t)mem, std::move(prog))) {
+        std::cout << "Process " << name << " already exists.\n";
         return;
     }
-    screenLoop(t[2]);
+    screenLoop(name);
 }
 
-// screen -c <name> <mem> "<instructions>"
+// screen -c <name> [mem] "<instructions>"
+//   - the instruction string is everything between the first quote and the
+//     last unescaped quote, so it may itself contain \" (or plain ") quotes
+//   - \" inside the string becomes a normal quote before parsing
+//   - mem may be omitted; defaults to min-mem-per-proc
 void Console::cmdScreenC(const std::string& line) {
-    size_t q1 = line.find('"'), q2 = line.rfind('"');
-    if (q1 == std::string::npos || q2 == q1) { std::cout << "invalid command\n"; return; }
-    auto head = tokenize(line.substr(0, q1));     // screen -c name [mem]
-    std::string body = line.substr(q1 + 1, q2 - q1 - 1);
-    if (head.size() < 3) { std::cout << "invalid command\n"; return; }
-
-    // The spec's sample omits the size; default to min-mem-per-proc if missing.
-    uint64_t mem = g_cfg.minMemPerProc;
-    if (head.size() >= 4) { try { mem = std::stoull(head[3]); } catch (...) { mem = 0; } }
-    if (!isValidMemSize(mem)) { std::cout << "invalid memory allocation\n"; return; }
-
-    std::vector<Instruction> prog; std::string err;
-    if (!parseInstructions(body, prog, err)) { std::cout << err << "\n"; return; }
-    size_t instructionCount = prog.size();
-    if (!Scheduler::get().createProcess(head[2], (uint32_t)mem, std::move(prog))) {
-        std::cout << "Process " << head[2] << " already exists.\n";
+    const char* usage = "Usage: screen -c <process_name> <process_memory_size> \"<instructions>\"\n";
+    size_t q1 = line.find('"');
+    size_t q2 = std::string::npos;
+    for (size_t i = line.size(); i-- > q1 + 1 && q1 != std::string::npos;) {
+        if (line[i] != '"') continue;
+        size_t bs = 0;                                  // count preceding backslashes
+        for (size_t j = i; j > 0 && line[j - 1] == '\\'; --j) ++bs;
+        if (bs % 2 == 0) { q2 = i; break; }
+    }
+    if (q1 == std::string::npos || q2 == std::string::npos) {
+        std::cout << "invalid command: instructions must be wrapped in double quotes\n" << usage;
         return;
     }
-    std::cout << "Process " << head[2] << " created with " << instructionCount << " instruction(s).\n";
+    if (!trim(line.substr(q2 + 1)).empty()) { std::cout << "invalid command: text after closing quote\n" << usage; return; }
+
+    auto head = tokenize(line.substr(0, q1));          // screen -c name [mem]
+    if (head.size() < 3 || head.size() > 4) { std::cout << "invalid command\n" << usage; return; }
+    const std::string& name = head[2];
+
+    uint64_t mem = g_cfg.minMemPerProc;
+    if (head.size() == 4) {
+        mem = 0;
+        try { size_t used = 0; mem = std::stoull(head[3], &used); if (used != head[3].size()) mem = 0; } catch (...) {}
+    }
+    if (!isValidMemSize(mem)) { std::cout << "invalid memory allocation\n"; return; }
+
+    std::string raw = line.substr(q1 + 1, q2 - q1 - 1), body;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 1 < raw.size() && (raw[i + 1] == '"' || raw[i + 1] == '\\')) body += raw[++i];
+        else body += raw[i];
+    }
+    if (trim(body).empty()) { std::cout << "invalid command: no instructions given\n"; return; }
+
+    std::vector<Instruction> prog; std::string err;
+    if (!parseInstructions(body, prog, err)) {
+        std::cout << err << " (expected 1-50 valid instructions separated by ';')\n";
+        return;
+    }
+    size_t instructionCount = prog.size();
+    if (!Scheduler::get().createProcess(name, (uint32_t)mem, std::move(prog))) {
+        std::cout << "Process " << name << " already exists.\n";
+        return;
+    }
+    std::cout << "Process " << name << " created with " << instructionCount
+              << " instruction(s), " << mem << " bytes.\n";
 }
 
 void Console::cmdScreenR(const std::string& name) {
@@ -125,75 +228,121 @@ void Console::cmdScreenR(const std::string& name) {
 }
 
 void Console::screenLoop(const std::string& procName) {
+    clearScreen();
+    auto printInfo = [&]() {
+        auto p = Scheduler::get().find(procName);
+        if (!p) return;
+        std::cout << "Process name: " << p->name() << "\nID: " << p->pid() << "\nLogs:\n";
+        for (auto& l : p->logs()) std::cout << l << "\n";
+        if (p->state() == ProcState::CRASHED) {
+            std::cout << "\nProcess shut down due to memory access violation error that occurred at "
+                      << p->violationTime << ". " << p->violationAddr << " invalid.\n";
+            return;
+        }
+        std::cout << "\nCurrent instruction line: " << p->pc()
+                  << "\nLines of code: " << p->totalInstructions() << "\n";
+        if (p->state() == ProcState::FINISHED) std::cout << "\nFinished!\n";
+    };
+    printInfo();
+    std::cout << "\n(type 'process-smi' to refresh, 'exit' to return to the main menu)\n";
+
     std::string line;
-    std::cout << "\n[Attached to " << procName << "]  commands: process-smi, exit\n";
     while (true) {
         std::cout << procName << ":\\> " << std::flush;
-        if (!std::getline(std::cin, line) || line == "exit") break;
-        if (line == "process-smi") {
-            auto p = Scheduler::get().find(procName);
-            if (!p) break;
-            std::cout << "Process name: " << p->name() << "\nID: " << p->pid() << "\nLogs:\n";
-            for (auto& l : p->logs()) std::cout << l << "\n";
-            std::cout << "\nCurrent instruction line: " << p->pc()
-                      << "\nLines of code: " << p->totalInstructions() << "\n";
-            if (p->state() == ProcState::FINISHED) std::cout << "\nFinished!\n";
-        } else std::cout << "invalid command\n";
+        if (!std::getline(std::cin, line)) break;
+        line = trim(line);
+        if (line.empty()) continue;
+        if (line == "exit") break;
+        if (line == "process-smi") printInfo();
+        else std::cout << "invalid command\n";
     }
-    std::cout << "\n";
+    clearScreen();
+    printHeader();
 }
 
+// ---------- screen -ls / report-util ----------
+
 void Console::cmdScreenLs(std::ostream& out) {
-    // TODO(Member 1): port MO1 format (CPU utilization, cores used/available,
-    //  Running processes w/ core + progress, Finished processes)
     auto& s = Scheduler::get();
-    out << "CPU utilization: " << (s.numCores() ? s.coresUsed() * 100 / s.numCores() : 0) << "%\n";
-    out << "Cores used: " << s.coresUsed() << "\nCores available: " << s.numCores() - s.coresUsed() << "\n";
-    out << "--------------------------------------\nRunning processes:\n";
-    for (auto& p : s.allProcesses())
-        if (p->state() != ProcState::FINISHED && p->state() != ProcState::CRASHED)
-            out << p->name() << "\t" << p->createdAt() << "\tCore: " << p->coreId()
-                << "\t" << p->pc() << " / " << p->totalInstructions() << "\n";
+    auto procs = s.allProcesses();
+    int used = s.coresUsed(), total = s.numCores();
+
+    size_t w = 10;
+    for (auto& p : procs) w = std::max(w, p->name().size() + 2);
+    const std::string rule(64, '-');
+
+    out << "CPU utilization: " << percent((uint64_t)used, (uint64_t)total) << "%\n"
+        << "Cores used: " << used << "\n"
+        << "Cores available: " << total - used << "\n\n"
+        << rule << "\nRunning processes:\n";
+    for (auto& p : procs) {
+        auto st = p->state();
+        if (st == ProcState::FINISHED || st == ProcState::CRASHED || p->coreId() < 0) continue;
+        out << std::left << std::setw((int)w) << p->name() << p->createdAt() << "   "
+            << std::setw(10) << ("Core: " + std::to_string(p->coreId()))
+            << p->pc() << " / " << p->totalInstructions() << "\n";
+    }
+
     out << "\nFinished processes:\n";
-    for (auto& p : s.allProcesses())
-        if (p->state() == ProcState::FINISHED)
-            out << p->name() << "\t" << p->createdAt() << "\tFinished\t"
+    for (auto& p : procs) {
+        auto st = p->state();
+        if (st == ProcState::FINISHED)
+            out << std::left << std::setw((int)w) << p->name() << p->createdAt() << "   "
+                << std::setw(10) << "Finished"
                 << p->totalInstructions() << " / " << p->totalInstructions() << "\n";
-    out << "--------------------------------------\n";
+        else if (st == ProcState::CRASHED)
+            out << std::left << std::setw((int)w) << p->name() << p->createdAt() << "   "
+                << std::setw(10) << "Crashed"
+                << p->pc() << " / " << p->totalInstructions()
+                << "   (memory access violation at " << p->violationAddr << ")\n";
+    }
+    out << rule << "\n";
 }
 
 void Console::cmdReportUtil() {
     std::ofstream f("csopesy-log.txt");
+    if (!f) { std::cout << "Could not write csopesy-log.txt\n"; return; }
     cmdScreenLs(f);
     std::cout << "Report generated at csopesy-log.txt\n";
 }
 
+// ---------- process-smi / vmstat ----------
+
 void Console::cmdProcessSmi() {
-    // TODO(Member 1): match the nvidia-smi style mockup in the spec
     auto& mm = MemoryManager::get(); auto& s = Scheduler::get();
     uint32_t used = mm.usedMemory(), total = mm.totalMemory();
-    std::cout << "--------------------------------------------\n"
+    const std::string rule(44, '-'), dbl(44, '=');
+
+    std::cout << rule << "\n"
               << "| PROCESS-SMI V01.00   Driver Version: 01.00 |\n"
-              << "--------------------------------------------\n"
-              << "CPU-Util: " << (s.numCores() ? s.coresUsed() * 100 / s.numCores() : 0) << "%\n"
-              << "Memory Usage: " << used << "B / " << total << "B\n"
-              << "Memory Util: " << (total ? used * 100 / total : 0) << "%\n"
-              << "============================================\n"
+              << rule << "\n"
+              << "CPU-Util: " << cpuUtil() << "%\n"
+              << "Memory Usage: " << fmtBytes(used) << " / " << fmtBytes(total) << "\n"
+              << "Memory Util: " << percent(used, total) << "%\n\n"
+              << dbl << "\n"
               << "Running processes and memory usage:\n"
-              << "--------------------------------------------\n";
-    for (auto& info : mm.snapshot()) {
+              << rule << "\n";
+
+    // only processes that currently have pages in physical memory
+    auto infos = mm.snapshot();
+    std::sort(infos.begin(), infos.end(), [](auto& a, auto& b) { return a.pid < b.pid; });
+    auto procs = s.allProcesses();
+    size_t w = 12;
+    for (auto& p : procs) w = std::max(w, p->name().size() + 2);
+    for (auto& info : infos) {
+        if (info.residentBytes == 0) continue;
         std::string name = "pid" + std::to_string(info.pid);
-        for (auto& p : s.allProcesses()) if (p->pid() == info.pid) name = p->name();
-        std::cout << std::left << std::setw(12) << name << info.residentBytes << "B\n";
+        for (auto& p : procs) if (p->pid() == info.pid) { name = p->name(); break; }
+        std::cout << std::left << std::setw((int)w) << name << fmtBytes(info.residentBytes) << "\n";
     }
-    std::cout << "--------------------------------------------\n";
+    std::cout << rule << "\n";
 }
 
 void Console::cmdVmstat() {
     auto& mm = MemoryManager::get(); auto& s = Scheduler::get();
     const auto ticks = s.cpuTicks();
     auto row = [](uint64_t v, const char* label) {
-        std::cout << std::right << std::setw(12) << v << "  " << label << "\n";
+        std::cout << std::right << std::setw(14) << v << "  " << label << "\n";
     };
     row(mm.totalMemory(), "B total memory");
     row(mm.usedMemory(),  "B used memory");
