@@ -9,6 +9,7 @@
 #include <random>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using ProcessPtr = std::shared_ptr<Process>;
@@ -52,6 +53,7 @@ private:
     std::deque<ProcessPtr> readyQueue;
     std::vector<ProcessPtr> processes;  // everything ever created
     std::unordered_map<std::string, ProcessPtr> processesByName;
+    std::unordered_set<int> allocatedPids;
     std::mutex mtx;
 
     std::thread clock;

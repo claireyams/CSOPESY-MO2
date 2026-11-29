@@ -89,11 +89,25 @@ void Scheduler::generateBatchProcess() {
 }
 
 void Scheduler::dispatch(int coreId) {
-    cores[coreId] = std::move(readyQueue.front());
+    auto process = std::move(readyQueue.front());
     readyQueue.pop_front();
+
+    const int pid = process->pid();
+    if (allocatedPids.count(pid) == 0) {
+        if (!MemoryManager::get().allocate(pid, process->memSize())) {
+            readyQueue.push_back(std::move(process));
+            return;
+        }
+        allocatedPids.insert(pid);
+    }
+
+    if (cores[coreId]) {
+        cores[coreId]->preempt();
+        readyQueue.push_back(std::move(cores[coreId]));
+    }
+    cores[coreId] = std::move(process);
     cores[coreId]->dispatchTo(coreId);
     quantumUsed[coreId] = 0;
-    // TODO(Member 2): allocate the page table only on first dispatch.
 }
 
 void Scheduler::clockLoop() {
@@ -117,14 +131,13 @@ void Scheduler::clockLoop() {
                 }
 
                 if (r == StepResult::FINISHED || r == StepResult::VIOLATION) {
-                    mm.release(cores[i]->pid());
+                    const int pid = cores[i]->pid();
+                    mm.release(pid);
+                    allocatedPids.erase(pid);
                     cores[i].reset();
                 } else if (roundRobin && quantumUsed[i] == cfg.quantumCycles &&
                            r != StepResult::PAGE_FAULT && !readyQueue.empty()) {
-                    // The faulting instruction retries on the same core.
                     // A replacement selected here starts stepping on the next tick.
-                    cores[i]->preempt();
-                    readyQueue.push_back(std::move(cores[i]));
                     dispatch(i);
                 }
             }

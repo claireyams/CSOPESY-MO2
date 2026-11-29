@@ -59,6 +59,10 @@ void Console::handleMain(const std::string& line) {
 }
 
 void Console::cmdInitialize() {
+    if (initialized) {
+        std::cout << "Already initialized.\n";
+        return;
+    }
     std::string err;
     if (!g_cfg.load("config.txt", err)) { std::cout << "Config error: " << err << "\n"; return; }
     MemoryManager::get().init(g_cfg);
