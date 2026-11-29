@@ -40,10 +40,11 @@ public:
 private:
     Scheduler() = default;
     void clockLoop();                   // one iteration = one CPU cycle for ALL cores
-    // Both helpers are called with mtx held.
+    // These helpers are called with mtx held.
     ProcessPtr enqueueProcess(const std::string& name, uint32_t memSize,
                               std::vector<Instruction> program);
     void generateBatchProcess();
+    void dispatch(int coreId);
 
     Config cfg;
     std::vector<ProcessPtr> cores;      // nullptr = idle core

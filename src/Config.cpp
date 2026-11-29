@@ -32,13 +32,21 @@ bool Config::load(const std::string& path, std::string& err) {
     }
 
     // TODO(Member 1): validate every range from the spec and give clear messages.
-    // e.g. numCpu in [1,128], scheduler is fcfs|rr, memPerFrame <= maxOverallMem.
-    constexpr uint64_t maxBatchSetting = uint64_t{1} << 32;
-    if (batchProcessFreq == 0 || batchProcessFreq > maxBatchSetting) {
+    // e.g. numCpu in [1,128], memPerFrame <= maxOverallMem.
+    constexpr uint64_t maxCycleSetting = uint64_t{1} << 32;
+    if (scheduler != "fcfs" && scheduler != "rr") {
+        err = "scheduler must be fcfs or rr";
+        return false;
+    }
+    if (quantumCycles == 0 || quantumCycles > maxCycleSetting) {
+        err = "quantum-cycles must be in [1, 4294967296]";
+        return false;
+    }
+    if (batchProcessFreq == 0 || batchProcessFreq > maxCycleSetting) {
         err = "batch-process-freq must be in [1, 4294967296]";
         return false;
     }
-    if (minIns == 0 || minIns > maxIns || maxIns > maxBatchSetting) {
+    if (minIns == 0 || minIns > maxIns || maxIns > maxCycleSetting) {
         err = "Instruction counts must satisfy 1 <= min-ins <= max-ins <= 4294967296";
         return false;
     }

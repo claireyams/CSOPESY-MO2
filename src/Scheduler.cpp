@@ -88,40 +88,44 @@ void Scheduler::generateBatchProcess() {
     enqueueProcess(name, memSize, std::move(program));
 }
 
+void Scheduler::dispatch(int coreId) {
+    cores[coreId] = std::move(readyQueue.front());
+    readyQueue.pop_front();
+    cores[coreId]->dispatchTo(coreId);
+    quantumUsed[coreId] = 0;
+    // TODO(Member 2): allocate the page table only on first dispatch.
+}
+
 void Scheduler::clockLoop() {
     auto& mm = MemoryManager::get();
     while (running) {
         {
             std::lock_guard<std::mutex> lk(mtx);
-            for (int i = 0; i < cfg.numCpu; ++i) {
-                // 1. Dispatch: idle core takes next READY process.
-                //    Memory is set up only when assigned a CPU (spec):
-                //    first dispatch -> mm.allocate(pid, memSize)
-                if (!cores[i] && !readyQueue.empty()) {
-                    cores[i] = readyQueue.front(); readyQueue.pop_front();
-                    cores[i]->setState(ProcState::RUNNING);
-                    quantumUsed[i] = 0;
-                    // TODO(Member 2): call mm.allocate() only the FIRST time this process runs
-                }
+            for (int i = 0; i < cfg.numCpu && !readyQueue.empty(); ++i) {
+                if (!cores[i]) dispatch(i);
+            }
 
+            const bool roundRobin = cfg.scheduler == "rr";
+            for (int i = 0; i < cfg.numCpu; ++i) {
                 ++totalTicks_;
                 if (!cores[i]) { ++idleTicks_; continue; }
                 ++activeTicks_;
 
-                // 2. Execute one tick
                 StepResult r = cores[i]->step(i, cfg.delaysPerExec);
-                ++quantumUsed[i];
+                if (roundRobin && quantumUsed[i] < cfg.quantumCycles) {
+                    ++quantumUsed[i];
+                }
 
-                // 3. Handle result
-                // TODO(Member 2):
-                //  - FINISHED / VIOLATION: mm.release(pid); cores[i] = nullptr
-                //  - RR: if quantumUsed[i] >= quantumCycles -> set READY, push to back
-                //        of readyQueue, cores[i] = nullptr (preempt)
-                //  - FCFS: keep running until finished
-                //  - PAGE_FAULT: process stays on core; instruction is retried next tick
                 if (r == StepResult::FINISHED || r == StepResult::VIOLATION) {
                     mm.release(cores[i]->pid());
-                    cores[i] = nullptr;
+                    cores[i].reset();
+                } else if (roundRobin && quantumUsed[i] == cfg.quantumCycles &&
+                           r != StepResult::PAGE_FAULT && !readyQueue.empty()) {
+                    // The faulting instruction retries on the same core.
+                    // A replacement selected here starts stepping on the next tick.
+                    cores[i]->preempt();
+                    readyQueue.push_back(std::move(cores[i]));
+                    dispatch(i);
                 }
             }
             if (batching && ++batchCycles == cfg.batchProcessFreq) {

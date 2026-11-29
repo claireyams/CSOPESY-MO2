@@ -27,9 +27,17 @@ public:
     size_t pc() const { return pc_; }
     size_t totalInstructions() const { return program_.size(); }
     ProcState state() const { return state_; }
-    void setState(ProcState s) { state_ = s; }
     int coreId() const { return coreId_; }
     const std::string& createdAt() const { return createdAt_; }
+
+    void dispatchTo(int coreId) {
+        coreId_ = coreId;
+        state_ = sleepTicks_ > 0 ? ProcState::SLEEPING : ProcState::RUNNING;
+    }
+    void preempt() {
+        coreId_ = -1;
+        state_ = ProcState::READY;
+    }
 
     std::vector<std::string> logs(); // for screen -r / process-smi
     // set when state == CRASHED (for screen -r message)
@@ -40,9 +48,9 @@ private:
     std::string name_;
     uint32_t memSize_;
     std::vector<Instruction> program_; 
-    size_t pc_ = 0;
+    std::atomic<size_t> pc_{0};
     std::atomic<ProcState> state_{ProcState::READY};
-    int coreId_ = -1;
+    std::atomic<int> coreId_{-1};
     std::string createdAt_;
     uint64_t delayCounter_ = 0, sleepTicks_ = 0;
 
