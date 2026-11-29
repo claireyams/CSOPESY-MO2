@@ -69,6 +69,11 @@ int Scheduler::coresUsed() {
     return n;
 }
 
+CpuTicks Scheduler::cpuTicks() const {
+    std::lock_guard<std::mutex> lk(mtx);
+    return tickCounts;
+}
+
 void Scheduler::generateBatchProcess() {
     std::string name;
     do {
@@ -121,11 +126,15 @@ void Scheduler::clockLoop() {
 
             const bool roundRobin = cfg.scheduler == "rr";
             for (int i = 0; i < cfg.numCpu; ++i) {
-                ++totalTicks_;
-                if (!cores[i]) { ++idleTicks_; continue; }
-                ++activeTicks_;
+                ++tickCounts.total;
+                if (!cores[i]) {
+                    ++tickCounts.idle;
+                    continue;
+                }
 
+                const auto previousPc = cores[i]->pc();
                 StepResult r = cores[i]->step(i, cfg.delaysPerExec);
+                if (cores[i]->pc() != previousPc) ++tickCounts.active;
                 if (roundRobin && quantumUsed[i] < cfg.quantumCycles) {
                     ++quantumUsed[i];
                 }

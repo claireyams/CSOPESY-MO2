@@ -14,6 +14,12 @@
 
 using ProcessPtr = std::shared_ptr<Process>;
 
+struct CpuTicks {
+    uint64_t idle = 0;    // No process assigned.
+    uint64_t active = 0;  // An instruction completed.
+    uint64_t total = 0;   // Includes occupied ticks without instruction progress.
+};
+
 class Scheduler {
 public:
     static Scheduler& get() { static Scheduler s; return s; }
@@ -34,9 +40,10 @@ public:
     // ---- stats ----
     int numCores() const { return cfg.numCpu; }
     int coresUsed();
-    uint64_t totalTicks()  const { return totalTicks_; }
-    uint64_t activeTicks() const { return activeTicks_; }
-    uint64_t idleTicks()   const { return idleTicks_; }
+    CpuTicks cpuTicks() const;
+    uint64_t totalTicks()  const { return cpuTicks().total; }
+    uint64_t activeTicks() const { return cpuTicks().active; }
+    uint64_t idleTicks()   const { return cpuTicks().idle; }
 
 private:
     Scheduler() = default;
@@ -54,11 +61,11 @@ private:
     std::vector<ProcessPtr> processes;  // everything ever created
     std::unordered_map<std::string, ProcessPtr> processesByName;
     std::unordered_set<int> allocatedPids;
-    std::mutex mtx;
+    mutable std::mutex mtx;
 
     std::thread clock;
     std::atomic<bool> running{false};
-    std::atomic<uint64_t> totalTicks_{0}, activeTicks_{0}, idleTicks_{0};
+    CpuTicks tickCounts;
     bool batching = false;
     uint64_t batchCycles = 0;
     uint64_t nextBatchNumber = 1;

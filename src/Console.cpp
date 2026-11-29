@@ -191,15 +191,16 @@ void Console::cmdProcessSmi() {
 
 void Console::cmdVmstat() {
     auto& mm = MemoryManager::get(); auto& s = Scheduler::get();
+    const auto ticks = s.cpuTicks();
     auto row = [](uint64_t v, const char* label) {
         std::cout << std::right << std::setw(12) << v << "  " << label << "\n";
     };
     row(mm.totalMemory(), "B total memory");
     row(mm.usedMemory(),  "B used memory");
     row(mm.freeMemory(),  "B free memory");
-    row(s.idleTicks(),    "idle cpu ticks");
-    row(s.activeTicks(),  "active cpu ticks");
-    row(s.totalTicks(),   "total cpu ticks");
+    row(ticks.idle,       "idle cpu ticks");
+    row(ticks.active,     "active cpu ticks");
+    row(ticks.total,      "total cpu ticks");
     row(mm.numPagedIn(),  "num paged in");
     row(mm.numPagedOut(), "num paged out");
 }
