@@ -32,12 +32,23 @@ bool Config::load(const std::string& path, std::string& err) {
     }
 
     // TODO(Member 1): validate every range from the spec and give clear messages.
-    // e.g. numCpu in [1,128], scheduler is fcfs|rr, minIns <= maxIns,
-    //      all 4 memory params pass isValidMemSize(), minMemPerProc <= maxMemPerProc,
-    //      memPerFrame <= maxOverallMem.
+    // e.g. numCpu in [1,128], scheduler is fcfs|rr, memPerFrame <= maxOverallMem.
+    constexpr uint64_t maxBatchSetting = uint64_t{1} << 32;
+    if (batchProcessFreq == 0 || batchProcessFreq > maxBatchSetting) {
+        err = "batch-process-freq must be in [1, 4294967296]";
+        return false;
+    }
+    if (minIns == 0 || minIns > maxIns || maxIns > maxBatchSetting) {
+        err = "Instruction counts must satisfy 1 <= min-ins <= max-ins <= 4294967296";
+        return false;
+    }
     if (!isValidMemSize(maxOverallMem) || !isValidMemSize(memPerFrame) ||
         !isValidMemSize(minMemPerProc) || !isValidMemSize(maxMemPerProc)) {
         err = "Memory parameters must be powers of 2 in [64, 65536]";
+        return false;
+    }
+    if (minMemPerProc > maxMemPerProc) {
+        err = "min-mem-per-proc must be at most max-mem-per-proc";
         return false;
     }
     return true;

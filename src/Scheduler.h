@@ -8,6 +8,7 @@
 #include <mutex>
 #include <random>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 using ProcessPtr = std::shared_ptr<Process>;
@@ -20,11 +21,12 @@ public:
     void start();                       // starts the clock/CPU thread (after initialize)
     void shutdown();
 
-    void startBatch()  { batching = true;  }   // scheduler-start
-    void stopBatch()   { batching = false; }   // scheduler-stop
+    void startBatch();                  // scheduler-start
+    void stopBatch();                   // scheduler-stop
 
+    // Returns nullptr if the name is already in use.
     ProcessPtr createProcess(const std::string& name, uint32_t memSize,
-                             std::vector<Instruction> program);   // screen -s / -c / batch
+                             std::vector<Instruction> program);   // screen -s / -c
     ProcessPtr find(const std::string& name);
     std::vector<ProcessPtr> allProcesses();
 
@@ -38,6 +40,9 @@ public:
 private:
     Scheduler() = default;
     void clockLoop();                   // one iteration = one CPU cycle for ALL cores
+    // Both helpers are called with mtx held.
+    ProcessPtr enqueueProcess(const std::string& name, uint32_t memSize,
+                              std::vector<Instruction> program);
     void generateBatchProcess();
 
     Config cfg;
@@ -45,12 +50,15 @@ private:
     std::vector<uint64_t> quantumUsed;
     std::deque<ProcessPtr> readyQueue;
     std::vector<ProcessPtr> processes;  // everything ever created
+    std::unordered_map<std::string, ProcessPtr> processesByName;
     std::mutex mtx;
 
     std::thread clock;
-    std::atomic<bool> running{false}, batching{false};
+    std::atomic<bool> running{false};
     std::atomic<uint64_t> totalTicks_{0}, activeTicks_{0}, idleTicks_{0};
-    uint64_t cycle = 0;
+    bool batching = false;
+    uint64_t batchCycles = 0;
+    uint64_t nextBatchNumber = 1;
     int nextPid = 1;
     std::mt19937 rng{std::random_device{}()};
 };

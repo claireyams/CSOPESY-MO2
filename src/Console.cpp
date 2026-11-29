@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <utility>
 
 static Config g_cfg;
 
@@ -74,12 +75,14 @@ void Console::cmdScreenS(const std::vector<std::string>& t) {
     uint64_t mem = 0;
     try { mem = std::stoull(t[3]); } catch (...) {}
     if (!isValidMemSize(mem)) { std::cout << "invalid memory allocation\n"; return; }
-    if (Scheduler::get().find(t[2])) { std::cout << "Process " << t[2] << " already exists.\n"; return; }
 
     // TODO(Member 1/3): instruction count + random program like batch processes
     std::mt19937 rng{std::random_device{}()};
     auto prog = generateRandomInstructions(g_cfg.minIns, (uint32_t)mem, t[2], rng);
-    Scheduler::get().createProcess(t[2], (uint32_t)mem, prog);
+    if (!Scheduler::get().createProcess(t[2], (uint32_t)mem, std::move(prog))) {
+        std::cout << "Process " << t[2] << " already exists.\n";
+        return;
+    }
     screenLoop(t[2]);
 }
 
@@ -98,8 +101,12 @@ void Console::cmdScreenC(const std::string& line) {
 
     std::vector<Instruction> prog; std::string err;
     if (!parseInstructions(body, prog, err)) { std::cout << err << "\n"; return; }
-    Scheduler::get().createProcess(head[2], (uint32_t)mem, prog);
-    std::cout << "Process " << head[2] << " created with " << prog.size() << " instruction(s).\n";
+    size_t instructionCount = prog.size();
+    if (!Scheduler::get().createProcess(head[2], (uint32_t)mem, std::move(prog))) {
+        std::cout << "Process " << head[2] << " already exists.\n";
+        return;
+    }
+    std::cout << "Process " << head[2] << " created with " << instructionCount << " instruction(s).\n";
 }
 
 void Console::cmdScreenR(const std::string& name) {
