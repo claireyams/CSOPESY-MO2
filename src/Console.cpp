@@ -21,6 +21,8 @@ static const char* GROUP_MEMBERS[] = {
     "Yamsuan, Rhian Claire",
 };
 
+static const char* LAST_UPDATED = "11-30-2026";
+
 // ---------- helpers ----------
 
 static std::string trim(const std::string& s) {
@@ -65,11 +67,15 @@ void Console::printHeader() {
         "| |   \\___ \\| | | | |_) |  _| \\___ \\\\ V / \n"
         "| |___ ___) | |_| |  __/| |___ ___) || |  \n"
         " \\____|____/ \\___/|_|   |_____|____/ |_|  \n"
+        "----------------------------------------------\n"
+        "Welcome to CSOPESY Emulator!\n"
+        "Multitasking OS with Demand Paging (MO2)\n"
         "\n"
-        "Multitasking OS Emulator with Demand Paging (MO2)\n"
         "Developers:\n";
-    for (auto* name : GROUP_MEMBERS) std::cout << "  " << name << "\n";
-    std::cout << "\nType 'initialize' to start, 'clear' to clear the screen, 'exit' to quit.\n\n";
+    for (auto* name : GROUP_MEMBERS) std::cout << name << "\n";
+    std::cout << "\nLast updated: " << LAST_UPDATED << "\n"
+              << "----------------------------------------------\n"
+              << "Type 'initialize' to start, 'clear' to clear the screen, 'exit' to quit.\n\n";
 }
 
 // ---------- main loop ----------
@@ -311,7 +317,7 @@ void Console::cmdReportUtil() {
 void Console::cmdProcessSmi() {
     auto& mm = MemoryManager::get(); auto& s = Scheduler::get();
     uint32_t used = mm.usedMemory(), total = mm.totalMemory();
-    const std::string rule(44, '-'), dbl(44, '=');
+    const std::string rule(46, '-'), dbl(46, '=');
 
     std::cout << rule << "\n"
               << "| PROCESS-SMI V01.00   Driver Version: 01.00 |\n"
