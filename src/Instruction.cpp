@@ -77,12 +77,33 @@ static bool parsePrint(const std::string& inner, Instruction& ins, std::string& 
 
 static bool parseOne(const std::string& raw, Instruction& ins, std::string& err);
 
+// Upper bound on a program's size once FOR loops are unrolled.
+static constexpr uint64_t MAX_UNROLLED = 100000;
+
+// FOR repeat count: plain digits, at most 6 of them.
+static bool isRepeatCount(const std::string& s) {
+    if (s.empty() || s.size() > 6) return false;
+    for (char c : s) if (!std::isdigit((unsigned char)c)) return false;
+    return true;
+}
+
+// Instruction count after unrolling FOR loops, capped at MAX_UNROLLED + 1.
+static uint64_t unrolledSize(const std::vector<Instruction>& prog) {
+    uint64_t n = 0;
+    for (auto& ins : prog) {
+        if (ins.op == OpType::FOR) n += unrolledSize(ins.body) * std::stoull(ins.args[0]);
+        else ++n;
+        if (n > MAX_UNROLLED) return MAX_UNROLLED + 1;
+    }
+    return n;
+}
+
 // FOR([ins; ins; ...], n)   body may use ';' or ',' as separators
 static bool parseFor(const std::string& inner, Instruction& ins, std::string& err) {
     auto parts = splitTopLevel(inner, ",");
     if (parts.size() != 2) { err = "invalid command"; return false; }
     std::string body = parts[0];
-    if (body.size() < 2 || body.front() != '[' || body.back() != ']' || !isNumber(parts[1])) {
+    if (body.size() < 2 || body.front() != '[' || body.back() != ']' || !isRepeatCount(parts[1])) {
         err = "invalid command"; return false;
     }
     ins.args = {parts[1]};
@@ -133,7 +154,9 @@ bool parseInstructions(const std::string& src, std::vector<Instruction>& out, st
         if (!parseOne(part, ins, err)) { out.clear(); return false; }
         out.push_back(ins);
     }
-    if (out.empty() || out.size() > 50) { err = "invalid command"; out.clear(); return false; }
+    if (out.empty() || out.size() > 50 || unrolledSize(out) > MAX_UNROLLED) {
+        err = "invalid command"; out.clear(); return false;
+    }
     return true;
 }
 

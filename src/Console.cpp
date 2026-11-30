@@ -15,10 +15,10 @@ static Config g_cfg;
 
 // Group members shown in the startup header.
 static const char* GROUP_MEMBERS[] = {
-    "<Member 1 name>",
-    "<Member 2 name>",
-    "<Member 3 name>",
-    "<Member 4 name>",
+    "Chiu, Lance Kristoffer",
+    "Ke, Xan Luo",
+    "Ramirez, Diana Angela",
+    "Yamsuan, Rhian Claire",
 };
 
 // ---------- helpers ----------
@@ -341,12 +341,21 @@ void Console::cmdProcessSmi() {
 void Console::cmdVmstat() {
     auto& mm = MemoryManager::get(); auto& s = Scheduler::get();
     const auto ticks = s.cpuTicks();
+    // active = currently on a CPU core, inactive = waiting (ready/preempted), not yet finished
+    uint64_t active = 0, inactive = 0;
+    for (auto& p : s.allProcesses()) {
+        auto st = p->state();
+        if (st == ProcState::FINISHED || st == ProcState::CRASHED) continue;
+        if (p->coreId() >= 0) ++active; else ++inactive;
+    }
     auto row = [](uint64_t v, const char* label) {
         std::cout << std::right << std::setw(14) << v << "  " << label << "\n";
     };
     row(mm.totalMemory(), "B total memory");
     row(mm.usedMemory(),  "B used memory");
     row(mm.freeMemory(),  "B free memory");
+    row(active,           "active processes");
+    row(inactive,         "inactive processes");
     row(ticks.idle,       "idle cpu ticks");
     row(ticks.active,     "active cpu ticks");
     row(ticks.total,      "total cpu ticks");

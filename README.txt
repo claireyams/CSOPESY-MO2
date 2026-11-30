@@ -1,6 +1,6 @@
-CSOPESY MO2 - Multitasking OS (skeleton)
-=========================================
-Members: <fill in names>
+CSOPESY MO2 - Multitasking OS
+=============================
+Members: Lance Kristoffer Chiu, Xan Luo Ke, Diana Angela Ramirez, Rhian Claire Yamsuan
 
 BUILD & RUN
   g++ -std=c++17 -O2 -pthread src/*.cpp -o csopesy
@@ -8,10 +8,9 @@ BUILD & RUN
 Entry point: src/main.cpp  (main() -> Console::run())
 config.txt must be in the working directory. Run "initialize" first.
 
-WHAT ALREADY WORKS (compiles + runs)
+COMMANDS
   initialize, screen -s/-c/-r/-ls, scheduler-start/stop, report-util,
-  process-smi, vmstat, exit. Scheduler clock thread dispatches processes.
-  Everything marked TODO(Member N) is stubbed. grep "TODO(Member 2)" etc.
+  process-smi, vmstat, clear, exit.
 
 ARCHITECTURE
   Console ──> Scheduler ──(each tick, each core)──> Process::step()
@@ -19,8 +18,8 @@ ARCHITECTURE
                                                      v
                                               MemoryManager
                                        read16/write16 -> OK | PAGE_FAULT | VIOLATION
-                                       PAGE_FAULT -> handlePageFault() -> retry next tick
-                                       evict -> csopesy-backing-store.txt
+                                       PAGE_FAULT -> handlePageFault() -> retry access
+                                       evict (FIFO) -> csopesy-backing-store.txt
 
   Process virtual memory: [0, memSize)
     [0, 64)       symbol table (32 uint16 vars, 2 bytes each)
@@ -53,11 +52,6 @@ TASK SPLIT
     - handlePageFault, findFreeFrame, evictVictim (FIFO)
     - Backing store file kept in sync; paged in/out counters; release()
     - PPT: demand paging + backing store
-
-SUGGESTED ORDER
-  Member 4 + Member 3 agree on read16/write16 behavior first (headers are
-  the contract - don't change signatures without telling the group).
-  Member 2 can test with PRINT-only programs before memory is done.
 
 QUIZ TIPS
   - Test with tiny memory (max-overall-mem 256, mem-per-frame 64) to force

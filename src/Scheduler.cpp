@@ -163,6 +163,7 @@ void Scheduler::clockLoop() {
                 batchCycles = 0;
             }
         }
+        mm.flushBackingStore();         // keep csopesy-backing-store.txt current
         // Tune this so the quiz demo is watchable but not too slow.
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }

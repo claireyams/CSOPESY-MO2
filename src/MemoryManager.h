@@ -2,11 +2,11 @@
 //
 // Demand paging:
 //   - allocate() only creates an EMPTY page table (no frames yet).
-//   - read16()/write16() return PAGE_FAULT if the page isn't resident.
-//   - The caller (Process::step) then calls handlePageFault() and retries.
-//   - handlePageFault() takes a free frame, or evicts a victim (FIFO by default)
-//     to "csopesy-backing-store.txt", then loads the page (from backing store
-//     if it was evicted before, else zero-filled).
+//   - read16()/write16() return PAGE_FAULT if a page isn't resident.
+//   - The caller (Process) then calls handlePageFault() and retries.
+//   - handlePageFault() takes a free frame, or evicts a victim (FIFO) to
+//     "csopesy-backing-store.txt", then loads the page (from the backing
+//     store if it was evicted before, else zero-filled).
 //
 // Virtual address space of a process = [0, memSize).
 //   [0, 64)        symbol table segment (32 uint16 vars)
@@ -38,19 +38,22 @@ public:
     bool allocate(int pid, uint32_t memSize);   // create page table
     void release(int pid);                      // free frames + backing store entries
 
-    // Little-endian uint16 at virtual address addr.
+    // Little-endian uint16 at virtual address addr (bytes addr and addr+1).
     MemResult read16 (int pid, uint32_t addr, uint16_t& out);
     MemResult write16(int pid, uint32_t addr, uint16_t value);
 
-    // Bring the page containing addr into a frame (evict if needed).
+    // Bring the page(s) holding the uint16 at addr into frames (evict if needed).
     void handlePageFault(int pid, uint32_t addr);
+
+    // Rewrites csopesy-backing-store.txt if its contents changed. Called once per CPU tick.
+    void flushBackingStore();
 
     // ---- stats for vmstat / process-smi ----
     uint32_t totalMemory() const { return totalMem; }
     uint32_t usedMemory();
     uint32_t freeMemory() { return totalMem - usedMemory(); }
-    uint64_t numPagedIn()  const { return pagedIn; }
-    uint64_t numPagedOut() const { return pagedOut; }
+    uint64_t numPagedIn()  { std::lock_guard<std::recursive_mutex> lk(mtx); return pagedIn; }
+    uint64_t numPagedOut() { std::lock_guard<std::recursive_mutex> lk(mtx); return pagedOut; }
     std::vector<ProcessMemInfo> snapshot();
 
 private:
@@ -68,12 +71,15 @@ private:
 
     // (pid, page) -> page bytes. Mirrored to the text file.
     std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> backingStore;
+    bool storeChanged = false;
 
     uint64_t pagedIn = 0, pagedOut = 0;
     std::recursive_mutex mtx;
 
     int  findFreeFrame();
-    int  evictVictim();                 // returns freed frame index
+    int  evictVictim(int pid, uint32_t keepPage);   // returns freed frame index, or -1
+    void loadPage(int pid, uint32_t page, uint32_t keepPage);
     void writeBackingStoreFile();       // dump backingStore to csopesy-backing-store.txt
-    bool translate(int pid, uint32_t addr, uint32_t& physAddr, MemResult& res);
+    // Checks a 2-byte access and resolves the physical address of both bytes.
+    MemResult locate(int pid, uint32_t addr, uint32_t phys[2]);
 };

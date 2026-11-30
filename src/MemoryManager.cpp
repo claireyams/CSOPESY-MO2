@@ -1,5 +1,6 @@
 // OWNER: Member 4 (Memory Manager / Backing Store)
 #include "MemoryManager.h"
+#include <algorithm>
 #include <fstream>
 #include <iomanip>
 
@@ -14,6 +15,7 @@ void MemoryManager::init(const Config& cfg) {
     fifo.clear(); pageTables.clear(); procSize.clear(); backingStore.clear();
     pagedIn = pagedOut = 0;
     writeBackingStoreFile();            // start with an empty file
+    storeChanged = false;
 }
 
 bool MemoryManager::allocate(int pid, uint32_t memSize) {
@@ -26,50 +28,90 @@ bool MemoryManager::allocate(int pid, uint32_t memSize) {
 
 void MemoryManager::release(int pid) {
     std::lock_guard<std::recursive_mutex> lk(mtx);
-    // TODO(Member 4):
-    //  - for each present page of pid: clear its frame (pid=-1), remove from fifo
-    //  - erase pid's entries from backingStore, then writeBackingStoreFile()
+    auto pt = pageTables.find(pid);
+    if (pt != pageTables.end()) {
+        for (auto& pte : pt->second) {
+            if (!pte.present) continue;
+            frames[pte.frame] = Frame{};
+            fifo.erase(std::remove(fifo.begin(), fifo.end(), pte.frame), fifo.end());
+        }
+    }
+    for (auto it = backingStore.lower_bound({pid, 0}); it != backingStore.end() && it->first.first == pid;) {
+        it = backingStore.erase(it);
+        storeChanged = true;
+    }
     pageTables.erase(pid);
     procSize.erase(pid);
 }
 
-bool MemoryManager::translate(int pid, uint32_t addr, uint32_t& physAddr, MemResult& res) {
+MemResult MemoryManager::locate(int pid, uint32_t addr, uint32_t phys[2]) {
     auto it = procSize.find(pid);
-    if (it == procSize.end() || addr >= it->second) { res = MemResult::VIOLATION; return false; }
-    uint32_t page = addr / frameSize, offset = addr % frameSize;
-    PTE& pte = pageTables[pid][page];
-    if (!pte.present) { res = MemResult::PAGE_FAULT; return false; }
-    physAddr = pte.frame * frameSize + offset;
-    res = MemResult::OK;
-    return true;
+    if (it == procSize.end() || (uint64_t)addr + 1 >= it->second) return MemResult::VIOLATION;
+    const auto& pt = pageTables[pid];
+    for (uint32_t i = 0; i < 2; ++i) {
+        uint32_t a = addr + i;
+        const PTE& pte = pt[a / frameSize];
+        if (!pte.present) return MemResult::PAGE_FAULT;
+        phys[i] = (uint32_t)pte.frame * frameSize + a % frameSize;
+    }
+    return MemResult::OK;
 }
 
 MemResult MemoryManager::read16(int pid, uint32_t addr, uint16_t& out) {
     std::lock_guard<std::recursive_mutex> lk(mtx);
-    // TODO(Member 4): a uint16 is 2 bytes (addr and addr+1). Both must be valid
-    //  (addr+1 < memSize) and both pages resident. Read little-endian:
-    //  out = physical[p0] | (physical[p1] << 8)
-    (void)addr; out = 0;
-    return MemResult::OK;
+    uint32_t phys[2];
+    MemResult r = locate(pid, addr, phys);
+    if (r == MemResult::OK) out = (uint16_t)(physical[phys[0]] | (physical[phys[1]] << 8));
+    return r;
 }
 
 MemResult MemoryManager::write16(int pid, uint32_t addr, uint16_t value) {
     std::lock_guard<std::recursive_mutex> lk(mtx);
-    // TODO(Member 4): same checks as read16, write both bytes, mark PTE dirty.
-    (void)pid; (void)addr; (void)value;
+    uint32_t phys[2];
+    MemResult r = locate(pid, addr, phys);
+    if (r != MemResult::OK) return r;
+    physical[phys[0]] = (uint8_t)(value & 0xFF);
+    physical[phys[1]] = (uint8_t)(value >> 8);
+    auto& pt = pageTables[pid];
+    pt[addr / frameSize].dirty = true;
+    pt[(addr + 1) / frameSize].dirty = true;
     return MemResult::OK;
 }
 
 void MemoryManager::handlePageFault(int pid, uint32_t addr) {
     std::lock_guard<std::recursive_mutex> lk(mtx);
-    // TODO(Member 4):
-    //  1. page = addr / frameSize
-    //  2. f = findFreeFrame(); if (f < 0) f = evictVictim();
-    //  3. if backingStore has (pid,page): copy bytes into frame, erase entry,
-    //     writeBackingStoreFile(); else zero-fill the frame
-    //  4. update frames[f], PTE (present=true, frame=f), fifo.push_back(f)
-    //  5. ++pagedIn
-    (void)pid; (void)addr;
+    auto it = procSize.find(pid);
+    if (it == procSize.end() || (uint64_t)addr + 1 >= it->second) return;
+    // A uint16 can straddle two pages; load both and never evict one to load the other.
+    uint32_t first = addr / frameSize, last = (addr + 1) / frameSize;
+    for (uint32_t page = first; page <= last; ++page) {
+        if (pageTables[pid][page].present) continue;
+        loadPage(pid, page, page == first ? last : first);
+    }
+}
+
+void MemoryManager::loadPage(int pid, uint32_t page, uint32_t keepPage) {
+    int f = findFreeFrame();
+    if (f < 0) f = evictVictim(pid, keepPage);
+    if (f < 0) return;                  // no frame can be freed; caller retries later
+
+    uint8_t* dst = &physical[(size_t)f * frameSize];
+    auto bs = backingStore.find({pid, page});
+    if (bs != backingStore.end()) {
+        std::copy(bs->second.begin(), bs->second.end(), dst);
+        backingStore.erase(bs);
+        storeChanged = true;
+    } else {
+        std::fill(dst, dst + frameSize, 0);
+    }
+
+    frames[f] = Frame{pid, page};
+    PTE& pte = pageTables[pid][page];
+    pte.present = true;
+    pte.frame = f;
+    pte.dirty = false;
+    fifo.push_back(f);
+    ++pagedIn;
 }
 
 int MemoryManager::findFreeFrame() {
@@ -78,21 +120,43 @@ int MemoryManager::findFreeFrame() {
     return -1;
 }
 
-int MemoryManager::evictVictim() {
-    // TODO(Member 4): FIFO replacement (or LRU if you want):
-    //  - f = fifo.front(); fifo.pop_front()
-    //  - copy frame bytes to backingStore[{owner,page}], writeBackingStoreFile()
-    //  - owner's PTE.present = false; frames[f].pid = -1; ++pagedOut
-    return 0;
+// FIFO replacement: the oldest loaded frame is written to the backing store.
+int MemoryManager::evictVictim(int pid, uint32_t keepPage) {
+    for (auto it = fifo.begin(); it != fifo.end(); ++it) {
+        int f = *it;
+        if (frames[f].pid == pid && frames[f].page == keepPage) continue;
+        fifo.erase(it);
+
+        Frame victim = frames[f];
+        const uint8_t* src = &physical[(size_t)f * frameSize];
+        backingStore[{victim.pid, victim.page}].assign(src, src + frameSize);
+        storeChanged = true;
+
+        PTE& pte = pageTables[victim.pid][victim.page];
+        pte.present = false;
+        pte.frame = -1;
+        pte.dirty = false;
+        frames[f] = Frame{};
+        ++pagedOut;
+        return f;
+    }
+    return -1;
+}
+
+void MemoryManager::flushBackingStore() {
+    std::lock_guard<std::recursive_mutex> lk(mtx);
+    if (!storeChanged) return;
+    writeBackingStoreFile();
+    storeChanged = false;
 }
 
 void MemoryManager::writeBackingStoreFile() {
-    // Format (one page per line):  pid page : b0 b1 b2 ... (hex)
+    // Format (one page per line):  pid=<pid> page=<page> : b0 b1 b2 ... (hex)
     std::ofstream out(BACKING_STORE_FILE, std::ios::trunc);
     for (auto& [key, bytes] : backingStore) {
         out << "pid=" << key.first << " page=" << key.second << " :";
         for (uint8_t b : bytes) out << ' ' << std::hex << std::setw(2) << std::setfill('0') << (int)b;
-        out << std::dec << '\n';
+        out << std::dec << std::setfill(' ') << '\n';
     }
 }
 

@@ -1,6 +1,7 @@
 #include "Process.h"
 #include "MemoryManager.h"
 #include <algorithm>
+#include <cctype>
 #include <ctime>
 #include <iomanip>
 #include <sstream>
@@ -39,6 +40,42 @@ static uint16_t clampU16(long long v) {
     return (uint16_t)std::clamp<long long>(v, 0, 65535);
 }
 
+// Signed decimal literal; saturates instead of overflowing (e.g. "99999999999999999999").
+static long long parseSaturated(const std::string& s) {
+    size_t i = 0;
+    bool neg = false;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) { neg = s[i] == '-'; ++i; }
+    long long v = 0;
+    for (; i < s.size() && std::isdigit((unsigned char)s[i]); ++i) {
+        v = v * 10 + (s[i] - '0');
+        if (v > 1000000000LL) v = 1000000000LL;
+    }
+    return neg ? -v : v;
+}
+
+// "0x..." -> address. Returns false if it does not fit in 32 bits.
+static bool parseHexAddr(const std::string& s, uint32_t& out) {
+    uint64_t v = 0;
+    for (size_t i = 2; i < s.size(); ++i) {
+        char c = (char)std::toupper((unsigned char)s[i]);
+        v = v * 16 + (uint64_t)(std::isdigit((unsigned char)c) ? c - '0' : c - 'A' + 10);
+        if (v > 0xFFFFFFFFull) return false;
+    }
+    out = (uint32_t)v;
+    return true;
+}
+
+static std::string hexText(const std::string& s) {
+    std::string digits = s.substr(2);
+    for (auto& c : digits) c = (char)std::toupper((unsigned char)c);
+    return "0x" + digits;
+}
+
+// Page faults are resolved and the access retried right away, so another core
+// cannot evict the page between the fault and the retry. A uint16 needs at most
+// two pages, so a few attempts are enough unless memory has a single frame.
+static constexpr int MAX_FAULT_RETRIES = 4;
+
 Process::Process(int pid, std::string name, uint32_t memSize, std::vector<Instruction> program)
     : pid_(pid), name_(std::move(name)), memSize_(memSize), createdAt_(nowTimestamp()) {
     flatten(program, program_);
@@ -47,8 +84,8 @@ Process::Process(int pid, std::string name, uint32_t memSize, std::vector<Instru
 void Process::flatten(const std::vector<Instruction>& in, std::vector<Instruction>& out) {
     for (auto& ins : in) {
         if (ins.op == OpType::FOR) {
-            int n = ins.args.empty() ? 0 : std::stoi(ins.args[0]);
-            for (int i = 0; i < n; ++i) flatten(ins.body, out);
+            long long n = ins.args.empty() ? 0 : parseSaturated(ins.args[0]);
+            for (long long i = 0; i < n; ++i) flatten(ins.body, out);
         } else out.push_back(ins);
     }
 }
@@ -94,27 +131,40 @@ bool Process::getVarAddr(const std::string& var, uint32_t& addr, bool createIfMi
 }
 
 // memory access wrappers
-// returns EXECUTED on success 
+// returns EXECUTED on success, PAGE_FAULT if the page still isn't resident
+// after MAX_FAULT_RETRIES (instruction restarts next tick), VIOLATION if out of range
+StepResult Process::violation(const std::string& addrText) {
+    violationAddr = addrText;
+    violationTime = nowHMS();
+    return StepResult::VIOLATION;
+}
+
 StepResult Process::memRead(uint32_t addr, uint16_t& out) {
     auto& mm = MemoryManager::get();
-    MemResult r = mm.read16(pid_, addr, out);
-    if (r == MemResult::PAGE_FAULT) { mm.handlePageFault(pid_, addr); return StepResult::PAGE_FAULT; }
-    if (r == MemResult::VIOLATION)  { violationAddr = toHex(addr); violationTime = nowHMS(); return StepResult::VIOLATION; }
-    return StepResult::EXECUTED;
+    for (int attempt = 0;; ++attempt) {
+        MemResult r = mm.read16(pid_, addr, out);
+        if (r == MemResult::OK) return StepResult::EXECUTED;
+        if (r == MemResult::VIOLATION) return violation(toHex(addr));
+        if (attempt == MAX_FAULT_RETRIES) return StepResult::PAGE_FAULT;
+        mm.handlePageFault(pid_, addr);
+    }
 }
 
 StepResult Process::memWrite(uint32_t addr, uint16_t value) {
     auto& mm = MemoryManager::get();
-    MemResult r = mm.write16(pid_, addr, value);
-    if (r == MemResult::PAGE_FAULT) { mm.handlePageFault(pid_, addr); return StepResult::PAGE_FAULT; }
-    if (r == MemResult::VIOLATION)  { violationAddr = toHex(addr); violationTime = nowHMS(); return StepResult::VIOLATION; }
-    return StepResult::EXECUTED;
+    for (int attempt = 0;; ++attempt) {
+        MemResult r = mm.write16(pid_, addr, value);
+        if (r == MemResult::OK) return StepResult::EXECUTED;
+        if (r == MemResult::VIOLATION) return violation(toHex(addr));
+        if (attempt == MAX_FAULT_RETRIES) return StepResult::PAGE_FAULT;
+        mm.handlePageFault(pid_, addr);
+    }
 }
 
 // operand = literal number or variable
 // undeclared variables are auto-declared as 0 (memory is zero-filled). If the symbol table is full, an unknown var reads as 0.
 StepResult Process::resolve(const std::string& tok, uint16_t& out) {
-    if (isNumber(tok)) { out = clampU16(std::stoll(tok)); return StepResult::EXECUTED; }
+    if (isNumber(tok)) { out = clampU16(parseSaturated(tok)); return StepResult::EXECUTED; }
     uint32_t addr;
     if (!getVarAddr(tok, addr, true)) { out = 0; return StepResult::EXECUTED; }
     return memRead(addr, out);
@@ -139,7 +189,7 @@ StepResult Process::execute(const Instruction& ins) {
     }
     case OpType::DECLARE:
         if (!getVarAddr(a[0], addr, true)) return StepResult::EXECUTED; 
-        return memWrite(addr, clampU16(std::stoll(a[1])));
+        return memWrite(addr, clampU16(parseSaturated(a[1])));
 
     case OpType::ADD:
     case OpType::SUBTRACT: {
@@ -150,17 +200,19 @@ StepResult Process::execute(const Instruction& ins) {
         return memWrite(addr, clampU16(res));
     }
     case OpType::SLEEP:
-        sleepTicks_ = (uint64_t)std::clamp<long long>(std::stoll(a[0]), 0, 255); 
+        sleepTicks_ = (uint64_t)std::clamp<long long>(parseSaturated(a[0]), 0, 255);
         return StepResult::EXECUTED;
 
-    case OpType::READ: { 
-        uint32_t src = (uint32_t)std::stoul(a[1], nullptr, 16);
+    case OpType::READ: {
+        uint32_t src = 0;
+        if (!parseHexAddr(a[1], src)) return violation(hexText(a[1]));
         if ((r = memRead(src, v1)) != StepResult::EXECUTED) return r;
         if (!getVarAddr(a[0], addr, true)) return StepResult::EXECUTED;
         return memWrite(addr, v1);
     }
     case OpType::WRITE: {
-        uint32_t dst = (uint32_t)std::stoul(a[0], nullptr, 16);
+        uint32_t dst = 0;
+        if (!parseHexAddr(a[0], dst)) return violation(hexText(a[0]));
         if ((r = resolve(a[1], v1)) != StepResult::EXECUTED) return r;
         return memWrite(dst, v1);
     }

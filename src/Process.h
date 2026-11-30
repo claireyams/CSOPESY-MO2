@@ -64,6 +64,7 @@ private:
     StepResult resolve(const std::string& tok, uint16_t& out);
     StepResult memRead(uint32_t addr, uint16_t& out);
     StepResult memWrite(uint32_t addr, uint16_t value);
+    StepResult violation(const std::string& addrText);
     static void flatten(const std::vector<Instruction>& in, std::vector<Instruction>& out);
 };
 
