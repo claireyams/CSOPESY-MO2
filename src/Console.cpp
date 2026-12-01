@@ -8,8 +8,17 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <utility>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 static Config g_cfg;
 
@@ -22,6 +31,28 @@ static const char* GROUP_MEMBERS[] = {
 };
 
 static const char* LAST_UPDATED = "11-30-2026";
+
+// ---------- colors ----------
+// ANSI colors, used only when stdout is a console (not a pipe or file).
+static bool g_color = false;
+
+static void enableColor() {
+#ifdef _WIN32
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    if (h == INVALID_HANDLE_VALUE || !GetConsoleMode(h, &mode)) return;   // not a console
+    if (!SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) return;
+    g_color = true;
+#else
+    g_color = isatty(STDOUT_FILENO);
+#endif
+}
+
+static std::string paint(const std::string& s, const char* code) {
+    return g_color ? std::string(code) + s + "\033[0m" : s;
+}
+static std::string orange(const std::string& s) { return paint(s, "\033[38;5;208m"); }
+static std::string blue(const std::string& s)   { return paint(s, "\033[38;5;33m"); }
 
 // ---------- helpers ----------
 
@@ -46,7 +77,12 @@ static int cpuUtil() {
     return percent((uint64_t)s.coresUsed(), (uint64_t)s.numCores());
 }
 
+// Set when a command cleared the screen; the reprinted header already ends with a
+// blank line, so the main loop skips its own.
+static bool g_justCleared = false;
+
 static void clearScreen() {
+    g_justCleared = true;
 #ifdef _WIN32
     std::system("cls");
 #else
@@ -73,7 +109,7 @@ void Console::printHeader() {
         "\n"
         "Developers:\n";
     for (auto* name : GROUP_MEMBERS) std::cout << name << "\n";
-    std::cout << "\nLast updated: " << LAST_UPDATED << "\n"
+    std::cout << "\nLast updated: " << orange(LAST_UPDATED) << "\n"
               << "----------------------------------------------\n"
               << "Type 'initialize' to start, 'clear' to clear the screen, 'exit' to quit.\n\n";
 }
@@ -81,6 +117,7 @@ void Console::printHeader() {
 // ---------- main loop ----------
 
 void Console::run() {
+    enableColor();
     printHeader();
     std::string line;
     while (true) {
@@ -88,7 +125,10 @@ void Console::run() {
         if (!std::getline(std::cin, line)) break;
         line = trim(line);
         if (line == "exit") break;
+        if (line.empty()) continue;
+        g_justCleared = false;
         handleMain(line);
+        if (!g_justCleared) std::cout << "\n";   // blank line before the next prompt
     }
     Scheduler::get().shutdown();
 }
@@ -105,7 +145,7 @@ void Console::handleMain(const std::string& line) {
         return;
     }
 
-    static const char* known[] = {"screen", "scheduler-start", "scheduler-stop",
+    static const char* known[] = {"screen", "scheduler-start", "scheduler-test", "scheduler-stop",
                                   "report-util", "process-smi", "vmstat"};
     bool isKnown = std::find_if(std::begin(known), std::end(known),
                                 [&](const char* k) { return cmd == k; }) != std::end(known);
@@ -120,18 +160,18 @@ void Console::handleMain(const std::string& line) {
             if (t.size() != 3) { std::cout << "Usage: screen -r <process_name>\n"; return; }
             cmdScreenR(t[2]);
         }
-        else if (opt == "-ls" && t.size() == 2) cmdScreenLs(std::cout);
+        else if (opt == "-ls" && t.size() == 2) { std::cout << "\n"; cmdScreenLs(std::cout); }
         else std::cout << "invalid command\n"
                        << "Usage: screen -s <name> <mem> | screen -c <name> <mem> \"<instructions>\" | "
                           "screen -r <name> | screen -ls\n";
         return;
     }
     if (t.size() != 1) { std::cout << "invalid command\n"; return; }
-    if      (cmd == "scheduler-start") { Scheduler::get().startBatch(); std::cout << "Batch process generation started.\n"; }
+    if      (cmd == "scheduler-start" || cmd == "scheduler-test") { Scheduler::get().startBatch(); std::cout << "Batch process generation started.\n"; }
     else if (cmd == "scheduler-stop")  { Scheduler::get().stopBatch();  std::cout << "Batch process generation stopped.\n"; }
     else if (cmd == "report-util")     cmdReportUtil();
-    else if (cmd == "process-smi")     cmdProcessSmi();
-    else if (cmd == "vmstat")          cmdVmstat();
+    else if (cmd == "process-smi")     { std::cout << "\n"; cmdProcessSmi(); }
+    else if (cmd == "vmstat")          { std::cout << "\n"; cmdVmstat(); }
 }
 
 void Console::cmdInitialize() {
@@ -259,8 +299,9 @@ void Console::screenLoop(const std::string& procName) {
         line = trim(line);
         if (line.empty()) continue;
         if (line == "exit") break;
-        if (line == "process-smi") printInfo();
+        if (line == "process-smi") { std::cout << "\n"; printInfo(); }
         else std::cout << "invalid command\n";
+        std::cout << "\n";
     }
     clearScreen();
     printHeader();
@@ -319,29 +360,32 @@ void Console::cmdProcessSmi() {
     uint32_t used = mm.usedMemory(), total = mm.totalMemory();
     const std::string rule(46, '-'), dbl(46, '=');
 
-    std::cout << rule << "\n"
-              << "| PROCESS-SMI V01.00   Driver Version: 01.00 |\n"
-              << rule << "\n"
-              << "CPU-Util: " << cpuUtil() << "%\n"
-              << "Memory Usage: " << fmtBytes(used) << " / " << fmtBytes(total) << "\n"
-              << "Memory Util: " << percent(used, total) << "%\n\n"
-              << dbl << "\n"
-              << "Running processes and memory usage:\n"
-              << rule << "\n";
+    std::cout << blue(rule) << "\n"
+              << "| PROCESS-SMI V" << orange("01.00") << "   Driver Version: " << orange("01.00") << " |\n"
+              << blue(rule) << "\n"
+              << "CPU-Util: " << orange(std::to_string(cpuUtil()) + "%") << "\n"
+              << "Memory Usage: " << orange(fmtBytes(used) + " / " + fmtBytes(total)) << "\n"
+              << "Memory Util: " << orange(std::to_string(percent(used, total)) + "%") << "\n\n"
+              << blue(dbl) << "\n"
+              << "Running processes " << blue("and") << " memory usage:\n"
+              << blue(rule) << "\n";
 
-    // only processes that currently have pages in physical memory
-    auto infos = mm.snapshot();
-    std::sort(infos.begin(), infos.end(), [](auto& a, auto& b) { return a.pid < b.pid; });
+    // every process on a CPU core, plus any waiting process that still has pages
+    // in physical memory; the figure is its memory currently resident in frames
+    std::map<int, uint32_t> resident;
+    for (auto& info : mm.snapshot()) resident[info.pid] = info.residentBytes;
     auto procs = s.allProcesses();
     size_t w = 12;
     for (auto& p : procs) w = std::max(w, p->name().size() + 2);
-    for (auto& info : infos) {
-        if (info.residentBytes == 0) continue;
-        std::string name = "pid" + std::to_string(info.pid);
-        for (auto& p : procs) if (p->pid() == info.pid) { name = p->name(); break; }
-        std::cout << std::left << std::setw((int)w) << name << fmtBytes(info.residentBytes) << "\n";
+    for (auto& p : procs) {
+        auto st = p->state();
+        if (st == ProcState::FINISHED || st == ProcState::CRASHED) continue;
+        auto it = resident.find(p->pid());
+        uint32_t bytes = it == resident.end() ? 0 : it->second;
+        if (p->coreId() < 0 && bytes == 0) continue;
+        std::cout << std::left << std::setw((int)w) << p->name() << orange(fmtBytes(bytes)) << "\n";
     }
-    std::cout << rule << "\n";
+    std::cout << blue(rule) << "\n";
 }
 
 void Console::cmdVmstat() {
@@ -355,7 +399,8 @@ void Console::cmdVmstat() {
         if (p->coreId() >= 0) ++active; else ++inactive;
     }
     auto row = [](uint64_t v, const char* label) {
-        std::cout << std::right << std::setw(14) << v << "  " << label << "\n";
+        std::ostringstream num; num << std::right << std::setw(14) << v;
+        std::cout << orange(num.str()) << "  " << label << "\n";
     };
     row(mm.totalMemory(), "B total memory");
     row(mm.usedMemory(),  "B used memory");

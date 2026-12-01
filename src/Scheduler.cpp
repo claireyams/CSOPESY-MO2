@@ -105,13 +105,16 @@ void Scheduler::dispatch(int coreId) {
         allocatedPids.insert(pid);
     }
 
+    auto& mm = MemoryManager::get();
     auto& core = cores[coreId];
     if (core.process) {
+        mm.setOnCpu(core.process->pid(), false);
         core.process->preempt();
         readyQueue.push_back(std::move(core.process));
     }
     core = Core{std::move(process)};
     core.process->dispatchTo(coreId);
+    mm.setOnCpu(pid, true);
 }
 
 void Scheduler::clockLoop() {
@@ -151,6 +154,16 @@ void Scheduler::clockLoop() {
                 }
                 core.retryingPageFault = r == StepResult::PAGE_FAULT;
 
+                if (r == StepResult::BLOCKED) {
+                    // No frame is free and every used frame belongs to a process on
+                    // another core: give up the core and wait in the ready queue.
+                    mm.setOnCpu(core.process->pid(), false);
+                    core.process->preempt();
+                    readyQueue.push_back(std::move(core.process));
+                    core = Core{};
+                    ++tickCounts.idle;
+                    continue;
+                }
                 if (r == StepResult::FINISHED || r == StepResult::VIOLATION) {
                     const int pid = core.process->pid();
                     mm.release(pid);

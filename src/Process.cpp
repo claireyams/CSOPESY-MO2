@@ -98,6 +98,12 @@ std::vector<std::string> Process::logs() {
 StepResult Process::step(int coreId, uint64_t delaysPerExec) {
     coreId_ = coreId;
 
+    // A process can only run while its first page (the symbol table segment) is in a
+    // frame. If no frame can be had, the scheduler takes it off the core (BLOCKED).
+    uint16_t probe = 0;
+    StepResult m = memRead(0, probe);
+    if (m == StepResult::PAGE_FAULT || m == StepResult::BLOCKED) return m;
+
     // SLEEP: count down one tick at a time. state_ == SLEEPING lets the scheduler (Member 2) choose to preempt this process while it sleeps.
     if (sleepTicks_ > 0) {
         if (--sleepTicks_ == 0) state_ = ProcState::RUNNING;
@@ -110,7 +116,7 @@ StepResult Process::step(int coreId, uint64_t delaysPerExec) {
     if (delayCounter_ < delaysPerExec) { ++delayCounter_; return StepResult::BUSY; }
 
     StepResult r = execute(program_[pc_]);
-    if (r == StepResult::PAGE_FAULT) return r; // pc_ unchanged -> instruction restarts
+    if (r == StepResult::PAGE_FAULT || r == StepResult::BLOCKED) return r; // pc_ unchanged -> instruction restarts
     if (r == StepResult::VIOLATION) { state_ = ProcState::CRASHED; return r; }
 
     delayCounter_ = 0;
@@ -146,7 +152,7 @@ StepResult Process::memRead(uint32_t addr, uint16_t& out) {
         if (r == MemResult::OK) return StepResult::EXECUTED;
         if (r == MemResult::VIOLATION) return violation(toHex(addr));
         if (attempt == MAX_FAULT_RETRIES) return StepResult::PAGE_FAULT;
-        mm.handlePageFault(pid_, addr);
+        if (!mm.handlePageFault(pid_, addr)) return StepResult::BLOCKED;
     }
 }
 
@@ -157,7 +163,7 @@ StepResult Process::memWrite(uint32_t addr, uint16_t value) {
         if (r == MemResult::OK) return StepResult::EXECUTED;
         if (r == MemResult::VIOLATION) return violation(toHex(addr));
         if (attempt == MAX_FAULT_RETRIES) return StepResult::PAGE_FAULT;
-        mm.handlePageFault(pid_, addr);
+        if (!mm.handlePageFault(pid_, addr)) return StepResult::BLOCKED;
     }
 }
 

@@ -12,7 +12,7 @@ void MemoryManager::init(const Config& cfg) {
     frameSize = cfg.memPerFrame;
     physical.assign(totalMem, 0);
     frames.assign(cfg.numFrames(), Frame{});
-    fifo.clear(); pageTables.clear(); procSize.clear(); backingStore.clear();
+    fifo.clear(); pageTables.clear(); procSize.clear(); onCpu.clear(); residentPages.clear(); backingStore.clear();
     pagedIn = pagedOut = 0;
     writeBackingStoreFile();            // start with an empty file
     storeChanged = false;
@@ -42,6 +42,13 @@ void MemoryManager::release(int pid) {
     }
     pageTables.erase(pid);
     procSize.erase(pid);
+    onCpu.erase(pid);
+    residentPages.erase(pid);
+}
+
+void MemoryManager::setOnCpu(int pid, bool on) {
+    std::lock_guard<std::recursive_mutex> lk(mtx);
+    if (on) onCpu.insert(pid); else onCpu.erase(pid);
 }
 
 MemResult MemoryManager::locate(int pid, uint32_t addr, uint32_t phys[2]) {
@@ -78,22 +85,23 @@ MemResult MemoryManager::write16(int pid, uint32_t addr, uint16_t value) {
     return MemResult::OK;
 }
 
-void MemoryManager::handlePageFault(int pid, uint32_t addr) {
+bool MemoryManager::handlePageFault(int pid, uint32_t addr) {
     std::lock_guard<std::recursive_mutex> lk(mtx);
     auto it = procSize.find(pid);
-    if (it == procSize.end() || (uint64_t)addr + 1 >= it->second) return;
+    if (it == procSize.end() || (uint64_t)addr + 1 >= it->second) return true;   // retry reports the violation
     // A uint16 can straddle two pages; load both and never evict one to load the other.
     uint32_t first = addr / frameSize, last = (addr + 1) / frameSize;
     for (uint32_t page = first; page <= last; ++page) {
         if (pageTables[pid][page].present) continue;
-        loadPage(pid, page, page == first ? last : first);
+        if (!loadPage(pid, page, page == first ? last : first)) return false;
     }
+    return true;
 }
 
-void MemoryManager::loadPage(int pid, uint32_t page, uint32_t keepPage) {
+bool MemoryManager::loadPage(int pid, uint32_t page, uint32_t keepPage) {
     int f = findFreeFrame();
     if (f < 0) f = evictVictim(pid, keepPage);
-    if (f < 0) return;                  // no frame can be freed; caller retries later
+    if (f < 0) return false;            // no frame can be freed
 
     uint8_t* dst = &physical[(size_t)f * frameSize];
     auto bs = backingStore.find({pid, page});
@@ -111,7 +119,9 @@ void MemoryManager::loadPage(int pid, uint32_t page, uint32_t keepPage) {
     pte.frame = f;
     pte.dirty = false;
     fifo.push_back(f);
+    ++residentPages[pid];
     ++pagedIn;
+    return true;
 }
 
 int MemoryManager::findFreeFrame() {
@@ -121,10 +131,13 @@ int MemoryManager::findFreeFrame() {
 }
 
 // FIFO replacement: the oldest loaded frame is written to the backing store.
+// A process running on another core keeps its last frame, so it can still run.
 int MemoryManager::evictVictim(int pid, uint32_t keepPage) {
     for (auto it = fifo.begin(); it != fifo.end(); ++it) {
         int f = *it;
         if (frames[f].pid == pid && frames[f].page == keepPage) continue;
+        int owner = frames[f].pid;
+        if (owner != pid && onCpu.count(owner) && residentPages[owner] <= 1) continue;
         fifo.erase(it);
 
         Frame victim = frames[f];
@@ -137,6 +150,7 @@ int MemoryManager::evictVictim(int pid, uint32_t keepPage) {
         pte.frame = -1;
         pte.dirty = false;
         frames[f] = Frame{};
+        --residentPages[victim.pid];
         ++pagedOut;
         return f;
     }

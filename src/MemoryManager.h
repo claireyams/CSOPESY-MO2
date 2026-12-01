@@ -19,6 +19,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 enum class MemResult { OK, PAGE_FAULT, VIOLATION };
@@ -43,7 +44,14 @@ public:
     MemResult write16(int pid, uint32_t addr, uint16_t value);
 
     // Bring the page(s) holding the uint16 at addr into frames (evict if needed).
-    void handlePageFault(int pid, uint32_t addr);
+    // Returns false if no frame could be freed: every frame is held by a process
+    // that is running on another CPU core (see setOnCpu).
+    bool handlePageFault(int pid, uint32_t addr);
+
+    // The scheduler marks which processes are on a CPU core. Each of them keeps at
+    // least one frame: another process may only take its frames beyond the first.
+    // A process may always evict its own pages.
+    void setOnCpu(int pid, bool on);
 
     // Rewrites csopesy-backing-store.txt if its contents changed. Called once per CPU tick.
     void flushBackingStore();
@@ -68,6 +76,8 @@ private:
     std::deque<int>      fifo;                   // frame indices in load order
     std::unordered_map<int, std::vector<PTE>> pageTables;
     std::unordered_map<int, uint32_t>         procSize;
+    std::unordered_set<int>                   onCpu;     // pids currently on a core
+    std::unordered_map<int, uint32_t>         residentPages;   // pid -> pages in frames
 
     // (pid, page) -> page bytes. Mirrored to the text file.
     std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> backingStore;
@@ -78,7 +88,7 @@ private:
 
     int  findFreeFrame();
     int  evictVictim(int pid, uint32_t keepPage);   // returns freed frame index, or -1
-    void loadPage(int pid, uint32_t page, uint32_t keepPage);
+    bool loadPage(int pid, uint32_t page, uint32_t keepPage);   // false if no frame
     void writeBackingStoreFile();       // dump backingStore to csopesy-backing-store.txt
     // Checks a 2-byte access and resolves the physical address of both bytes.
     MemResult locate(int pid, uint32_t addr, uint32_t phys[2]);

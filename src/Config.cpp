@@ -71,7 +71,9 @@ bool Config::load(const std::string& path, std::string& err) {
             if (!ok || v < 1 || v > 128) return bad(1, 128);
             numCpu = (int)v;
         } else if (key == "quantum-cycles") {
-            if (!ok || v < 1 || v > MAX_CYCLES) return bad(1, MAX_CYCLES);
+            // 0 is allowed here: the quantum has no effect under fcfs. The rr-only
+            // lower bound of 1 is checked after the whole file is read.
+            if (!ok || v > MAX_CYCLES) return bad(0, MAX_CYCLES);
             quantumCycles = v;
         } else if (key == "batch-process-freq") {
             if (!ok || v < 1 || v > MAX_CYCLES) return bad(1, MAX_CYCLES);
@@ -99,6 +101,7 @@ bool Config::load(const std::string& path, std::string& err) {
         if (!seen.count(k)) { err = "Missing config key: " + k; return false; }
 
     // cross-field checks
+    if (scheduler == "rr" && quantumCycles < 1) { err = "quantum-cycles must be in [1, 4294967296] when scheduler is rr"; return false; }
     if (minIns > maxIns) { err = "min-ins must be <= max-ins"; return false; }
     if (minMemPerProc > maxMemPerProc) { err = "min-mem-per-proc must be <= max-mem-per-proc"; return false; }
     if (memPerFrame > maxOverallMem) { err = "mem-per-frame must be <= max-overall-mem"; return false; }

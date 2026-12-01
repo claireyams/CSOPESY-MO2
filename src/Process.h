@@ -8,7 +8,9 @@
 #include <vector>
 
 enum class ProcState { READY, RUNNING, SLEEPING, FINISHED, CRASHED };
-enum class StepResult { EXECUTED, PAGE_FAULT, BUSY, FINISHED, VIOLATION };
+// BLOCKED: a page fault could not get a frame because every frame belongs to a
+// process running on another core. The instruction restarts once rescheduled.
+enum class StepResult { EXECUTED, PAGE_FAULT, BUSY, FINISHED, VIOLATION, BLOCKED };
 
 class Process {
 public:
