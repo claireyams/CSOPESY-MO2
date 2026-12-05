@@ -40,6 +40,15 @@ public:
         coreId_ = -1;
         state_ = ProcState::READY;
     }
+    bool isSleeping() const { return sleepTicks_ > 0; }
+    // Called once per CPU cycle while the process sleeps off the CPU.
+    // Returns true when the sleep is over and the process is ready again.
+    bool tickSleep() {
+        if (sleepTicks_ > 0 && --sleepTicks_ > 0) return false;
+        state_ = ProcState::READY;
+        return true;
+    }
+    void leaveCpuToSleep() { coreId_ = -1; }
 
     std::vector<std::string> logs(); // for screen -r / process-smi
     // set when state == CRASHED (for screen -r message)
