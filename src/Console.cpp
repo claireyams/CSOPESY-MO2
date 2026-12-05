@@ -25,7 +25,7 @@ static Config g_cfg;
 
 // Group members shown in the startup header.
 static const char* GROUP_MEMBERS[] = {
-    "Chiu, Lance Kristoffer",
+    "Chiu, Kristopher Lance",
     "Ke, Xan Luo",
     "Ramirez, Diana Angela",
     "Yamsuan, Rhian Claire",
