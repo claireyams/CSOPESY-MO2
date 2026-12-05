@@ -1,7 +1,7 @@
 CSOPESY Major Output 2 - Multitasking OS with Demand Paging
 ===========================================================
 Group members:
-  1. Chiu, Lance Kristoffer
+  1. Chiu, Kristopher Lance
   2. Ramirez, Diana Angela
   3. Yamsuan, Rhian Claire
   4. Ke, Xan Luo
