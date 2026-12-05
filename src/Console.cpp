@@ -4,6 +4,7 @@
 #include "MemoryManager.h"
 #include "Scheduler.h"
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -209,11 +210,42 @@ void Console::cmdScreenS(const std::vector<std::string>& t) {
     screenLoop(name);
 }
 
+// Highest byte (exclusive) touched by any READ/WRITE address in the program,
+// including FOR bodies. Addresses too large to fit return UINT64_MAX.
+static uint64_t highestAccess(const std::vector<Instruction>& prog) {
+    uint64_t top = 0;
+    for (const auto& ins : prog) {
+        const std::string* text = nullptr;
+        if (ins.op == OpType::READ && ins.args.size() > 1) text = &ins.args[1];
+        else if (ins.op == OpType::WRITE && !ins.args.empty()) text = &ins.args[0];
+        else if (ins.op == OpType::FOR) top = std::max(top, highestAccess(ins.body));
+        if (!text || text->size() < 3) continue;
+        uint64_t v = 0;
+        bool fits = true;
+        for (size_t i = 2; i < text->size(); ++i) {
+            char c = (char)std::toupper((unsigned char)(*text)[i]);
+            v = v * 16 + (uint64_t)(std::isdigit((unsigned char)c) ? c - '0' : c - 'A' + 10);
+            if (v > 0xFFFFFFFFull) { fits = false; break; }
+        }
+        top = std::max(top, fits ? v + 2 : UINT64_MAX);
+    }
+    return top;
+}
+
+// Size used when screen -c omits it: min-mem-per-proc, grown to the next power
+// of two that holds every READ/WRITE address in the program (at most 65536).
+// Addresses beyond 65536 still raise an access violation when executed.
+static uint64_t defaultMemFor(const std::vector<Instruction>& prog) {
+    uint64_t need = highestAccess(prog), mem = g_cfg.minMemPerProc;
+    while (mem < need && mem < 65536) mem *= 2;
+    return mem;
+}
+
 // screen -c <name> [mem] "<instructions>"
 //   - the instruction string is everything between the first quote and the
 //     last unescaped quote, so it may itself contain \" (or plain ") quotes
 //   - \" inside the string becomes a normal quote before parsing
-//   - mem may be omitted; defaults to min-mem-per-proc
+//   - mem may be omitted; see defaultMemFor
 void Console::cmdScreenC(const std::string& line) {
     const char* usage = "Usage: screen -c <process_name> <process_memory_size> \"<instructions>\"\n";
     size_t q1 = line.find('"');
@@ -234,12 +266,12 @@ void Console::cmdScreenC(const std::string& line) {
     if (head.size() < 3 || head.size() > 4) { std::cout << "invalid command\n" << usage; return; }
     const std::string& name = head[2];
 
-    uint64_t mem = g_cfg.minMemPerProc;
-    if (head.size() == 4) {
-        mem = 0;
+    const bool sizeGiven = head.size() == 4;
+    uint64_t mem = 0;
+    if (sizeGiven) {
         try { size_t used = 0; mem = std::stoull(head[3], &used); if (used != head[3].size()) mem = 0; } catch (...) {}
+        if (!isValidMemSize(mem)) { std::cout << "invalid memory allocation\n"; return; }
     }
-    if (!isValidMemSize(mem)) { std::cout << "invalid memory allocation\n"; return; }
 
     std::string raw = line.substr(q1 + 1, q2 - q1 - 1), body;
     for (size_t i = 0; i < raw.size(); ++i) {
@@ -253,6 +285,7 @@ void Console::cmdScreenC(const std::string& line) {
         std::cout << err << " (expected 1-50 valid instructions separated by ';')\n";
         return;
     }
+    if (!sizeGiven) mem = defaultMemFor(prog);
     size_t instructionCount = prog.size();
     if (!Scheduler::get().createProcess(name, (uint32_t)mem, std::move(prog))) {
         std::cout << "Process " << name << " already exists.\n";
@@ -269,7 +302,8 @@ void Console::cmdScreenR(const std::string& name) {
                   << p->violationTime << ". " << p->violationAddr << " invalid.\n";
         return;
     }
-    if (!p || p->state() == ProcState::FINISHED) { std::cout << "Process " << name << " not found.\n"; return; }
+    // A finished process still opens, so its logs (PRINT output) can be checked.
+    if (!p) { std::cout << "Process " << name << " not found.\n"; return; }
     screenLoop(name);
 }
 
