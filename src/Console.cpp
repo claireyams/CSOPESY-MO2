@@ -81,6 +81,7 @@ static int cpuUtil() {
 // Set when a command cleared the screen; the reprinted header already ends with a
 // blank line, so the main loop skips its own.
 static bool g_justCleared = false;
+static bool isValidProcMem(uint64_t v);   // defined near screen -c
 
 static void clearScreen() {
     g_justCleared = true;
@@ -197,7 +198,7 @@ void Console::cmdScreenS(const std::vector<std::string>& t) {
     const std::string& name = t[2];
     uint64_t mem = 0;
     try { size_t used = 0; mem = std::stoull(t[3], &used); if (used != t[3].size()) mem = 0; } catch (...) {}
-    if (!isValidMemSize(mem)) { std::cout << "invalid memory allocation\n"; return; }
+    if (!isValidProcMem(mem)) { std::cout << "invalid memory allocation\n"; return; }
 
     // same random program as batch processes: [min-ins, max-ins] instructions
     std::mt19937 rng{std::random_device{}()};
@@ -208,6 +209,13 @@ void Console::cmdScreenS(const std::vector<std::string>& t) {
         return;
     }
     screenLoop(name);
+}
+
+// Size for screen -s / screen -c: a power of 2 in [64, 65536], or any size in
+// the config's own [min-mem-per-proc, max-mem-per-proc] range.
+static bool isValidProcMem(uint64_t v) {
+    if (isValidMemSize(v)) return true;
+    return isValidConfigMem(v) && v >= g_cfg.minMemPerProc && v <= g_cfg.maxMemPerProc;
 }
 
 // Highest byte (exclusive) touched by any READ/WRITE address in the program,
@@ -270,7 +278,7 @@ void Console::cmdScreenC(const std::string& line) {
     uint64_t mem = 0;
     if (sizeGiven) {
         try { size_t used = 0; mem = std::stoull(head[3], &used); if (used != head[3].size()) mem = 0; } catch (...) {}
-        if (!isValidMemSize(mem)) { std::cout << "invalid memory allocation\n"; return; }
+        if (!isValidProcMem(mem)) { std::cout << "invalid memory allocation\n"; return; }
     }
 
     std::string raw = line.substr(q1 + 1, q2 - q1 - 1), body;

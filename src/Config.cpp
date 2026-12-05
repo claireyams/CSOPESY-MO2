@@ -9,6 +9,12 @@ bool isValidMemSize(uint64_t v) {
     return v >= 64 && v <= 65536 && (v & (v - 1)) == 0;
 }
 
+// config.txt memory values: any power of 2 in [2, 2^20]. This is wider than the
+// screen -s / screen -c range so test configs with small frames (e.g. 32) load.
+bool isValidConfigMem(uint64_t v) {
+    return v >= MIN_CONFIG_MEM && v <= MAX_CONFIG_MEM && (v & (v - 1)) == 0;
+}
+
 // Whole-string unsigned parse. Rejects "", "-5", "+5", "12abc", "1.5" and
 // values that overflow uint64 (std::stoull silently accepts most of these).
 static bool parseUnsigned(const std::string& s, uint64_t& out) {
@@ -65,7 +71,8 @@ bool Config::load(const std::string& path, std::string& err) {
         uint64_t v = 0;
         bool ok = parseUnsigned(val, v);
         auto bad = [&](uint64_t lo, uint64_t hi) { err = rangeMsg(key, lo, hi) + " (got " + val + ")"; return false; };
-        auto badMem = [&]() { err = key + " must be a power of 2 in [64, 65536] (got " + val + ")"; return false; };
+        auto badMem = [&]() { err = key + " must be a power of 2 in [" + std::to_string(MIN_CONFIG_MEM) + ", " +
+                                             std::to_string(MAX_CONFIG_MEM) + "] (got " + val + ")"; return false; };
 
         if (key == "num-cpu") {
             if (!ok || v < 1 || v > 128) return bad(1, 128);
@@ -88,7 +95,7 @@ bool Config::load(const std::string& path, std::string& err) {
             if (!ok || v > MAX_CYCLES) return bad(0, MAX_CYCLES);
             delaysPerExec = v;
         } else {   // memory settings
-            if (!ok || !isValidMemSize(v)) return badMem();
+            if (!ok || !isValidConfigMem(v)) return badMem();
             if      (key == "max-overall-mem")  maxOverallMem = (uint32_t)v;
             else if (key == "mem-per-frame")    memPerFrame   = (uint32_t)v;
             else if (key == "min-mem-per-proc") minMemPerProc = (uint32_t)v;

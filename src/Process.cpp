@@ -130,7 +130,9 @@ StepResult Process::step(int coreId, uint64_t delaysPerExec) {
 bool Process::getVarAddr(const std::string& var, uint32_t& addr, bool createIfMissing) {
     auto it = symbols_.find(var);
     if (it != symbols_.end()) { addr = it->second; return true; }
-    if (!createIfMissing || (int)symbols_.size() >= MAX_VARS) return false;
+    // A process smaller than the 64-byte symbol table only has room for memSize/2 variables.
+    const size_t maxVars = std::min<size_t>(MAX_VARS, memSize_ / 2);
+    if (!createIfMissing || symbols_.size() >= maxVars) return false;
     addr = (uint32_t)symbols_.size() * 2;
     symbols_[var] = addr;
     return true;

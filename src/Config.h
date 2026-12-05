@@ -27,3 +27,8 @@ struct Config {
 
 // true if v is a power of 2 within [64, 65536]
 bool isValidMemSize(uint64_t v);
+
+// true if v is a power of 2 within [MIN_CONFIG_MEM, MAX_CONFIG_MEM] (config.txt values)
+constexpr uint64_t MIN_CONFIG_MEM = 2;
+constexpr uint64_t MAX_CONFIG_MEM = uint64_t{1} << 20;
+bool isValidConfigMem(uint64_t v);
