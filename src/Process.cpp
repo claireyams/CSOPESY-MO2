@@ -112,8 +112,10 @@ StepResult Process::step(int coreId, uint64_t delaysPerExec) {
 
     if (pc_ >= program_.size()) { state_ = ProcState::FINISHED; return StepResult::FINISHED; }
 
-    // delays-per-exec busy wait: process stays on the CPU doing nothing
-    if (delayCounter_ < delaysPerExec) { ++delayCounter_; return StepResult::BUSY; }
+    // delays-per-exec busy wait: process stays on the CPU doing nothing. An
+    // instruction takes delays-per-exec cycles in total (at least 1), so 0 and 1
+    // both mean one instruction per cycle.
+    if (delayCounter_ + 1 < delaysPerExec) { ++delayCounter_; return StepResult::BUSY; }
 
     StepResult r = execute(program_[pc_]);
     if (r == StepResult::PAGE_FAULT || r == StepResult::BLOCKED) return r; // pc_ unchanged -> instruction restarts

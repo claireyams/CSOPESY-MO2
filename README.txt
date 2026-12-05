@@ -38,7 +38,9 @@ CONFIG FILE (config.txt, one "<parameter> <value>" per line, read by "initialize
   quantum-cycles      [1, 2^32]   (rr only; ignored under fcfs, where 0 is also accepted)
   batch-process-freq  [1, 2^32]   (scheduler-start: new process every N CPU cycles)
   min-ins / max-ins   [1, 2^32]   (min-ins must be <= max-ins)
-  delays-per-exec     [0, 2^32]   (busy-wait cycles between instructions; "delay-per-exec" also accepted)
+  delays-per-exec     [0, 2^32]   (CPU cycles each instruction takes, busy-waiting on the core;
+                                   0 and 1 both mean one instruction per cycle;
+                                   "delay-per-exec" also accepted)
   max-overall-mem     power of 2 in [2, 1048576]  (total physical memory in bytes)
   mem-per-frame       power of 2 in [2, 1048576]  (frame size = page size; must be <= max-overall-mem)
   min-mem-per-proc    power of 2 in [2, 1048576]  (memory range for scheduler-start processes;
@@ -62,6 +64,10 @@ INSTRUCTIONS (screen -c takes 1-50 of them, separated by ';')
   DECLARE var value         ADD dest a b         SUBTRACT dest a b
   READ var 0xADDR           WRITE 0xADDR value   SLEEP ticks
   PRINT("text" + var)       FOR([ins; ins], n)
+  SLEEP gives up the CPU: the core runs another process while the sleeper waits
+  ("Sleeping" in screen -ls), and the sleeper rejoins the ready queue afterwards.
+  A scheduler-start / scheduler-test process larger than max-overall-mem is never
+  loaded, so it waits in the ready queue and never runs.
   Example:
     screen -c process2 4096 "DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; WRITE 0x500 varA; READ varC 0x500; PRINT(\"Result: \" + varC)"
 

@@ -89,7 +89,7 @@ void Scheduler::generateBatchProcess() {
     std::uniform_int_distribution<uint64_t> instructionCount(cfg.minIns, cfg.maxIns);
     uint32_t memSize = memorySizes[memoryIndex(rng)];
     auto program = generateRandomInstructions(instructionCount(rng), memSize, name, rng);
-    enqueueProcess(name, memSize, std::move(program));
+    batchPids.insert(enqueueProcess(name, memSize, std::move(program))->pid());
 }
 
 void Scheduler::dispatch(int coreId) {
@@ -97,6 +97,13 @@ void Scheduler::dispatch(int coreId) {
     readyQueue.pop_front();
 
     const int pid = process->pid();
+    // A batch process larger than all of physical memory can never be loaded: it
+    // waits in the ready queue and never runs. (screen -s / screen -c processes
+    // still run past this limit through demand paging.)
+    if (batchPids.count(pid) && process->memSize() > cfg.maxOverallMem) {
+        readyQueue.push_back(std::move(process));
+        return;
+    }
     if (allocatedPids.count(pid) == 0) {
         if (!MemoryManager::get().allocate(pid, process->memSize())) {
             readyQueue.push_back(std::move(process));
@@ -122,6 +129,13 @@ void Scheduler::clockLoop() {
     while (running) {
         {
             std::lock_guard<std::mutex> lk(mtx);
+            // Sleeping processes count down off the CPU and rejoin the ready queue.
+            for (size_t i = 0; i < sleeping.size();) {
+                if (sleeping[i]->tickSleep()) {
+                    readyQueue.push_back(std::move(sleeping[i]));
+                    sleeping.erase(sleeping.begin() + (long)i);
+                } else ++i;
+            }
             for (int i = 0; i < cfg.numCpu && !readyQueue.empty(); ++i) {
                 if (!cores[i].process) dispatch(i);
             }
@@ -138,6 +152,7 @@ void Scheduler::clockLoop() {
                 }
             }
 
+            std::vector<int> sleptCores;        // cores a SLEEP gave up this cycle
             for (int i = 0; i < cfg.numCpu; ++i) {
                 auto& core = cores[i];
                 ++tickCounts.total;
@@ -164,6 +179,15 @@ void Scheduler::clockLoop() {
                     ++tickCounts.idle;
                     continue;
                 }
+                if (r == StepResult::EXECUTED && core.process->isSleeping()) {
+                    // SLEEP gives up the CPU; another process can use the core.
+                    mm.setOnCpu(core.process->pid(), false);
+                    core.process->leaveCpuToSleep();
+                    sleeping.push_back(std::move(core.process));
+                    core = Core{};
+                    sleptCores.push_back(i);
+                    continue;
+                }
                 if (r == StepResult::FINISHED || r == StepResult::VIOLATION) {
                     const int pid = core.process->pid();
                     mm.release(pid);
@@ -174,6 +198,12 @@ void Scheduler::clockLoop() {
             if (batching && ++batchCycles == cfg.batchProcessFreq) {
                 generateBatchProcess();
                 batchCycles = 0;
+            }
+            // Context switch right away: the next ready process takes a core that a
+            // SLEEP gave up, so the core is not left empty until the next cycle.
+            for (int i : sleptCores) {
+                if (readyQueue.empty()) break;
+                if (!cores[i].process) dispatch(i);
             }
         }
         mm.flushBackingStore();         // keep csopesy-backing-store.txt current

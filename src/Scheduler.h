@@ -63,9 +63,11 @@ private:
     Config cfg;
     std::vector<Core> cores;
     std::deque<ProcessPtr> readyQueue;
+    std::vector<ProcessPtr> sleeping;   // ran SLEEP: off the CPU until the sleep ends
     std::vector<ProcessPtr> processes;  // everything ever created
     std::unordered_map<std::string, ProcessPtr> processesByName;
     std::unordered_set<int> allocatedPids;
+    std::unordered_set<int> batchPids;  // processes made by scheduler-start / scheduler-test
     mutable std::mutex mtx;
 
     std::thread clock;

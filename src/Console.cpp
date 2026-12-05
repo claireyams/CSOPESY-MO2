@@ -366,9 +366,11 @@ void Console::cmdScreenLs(std::ostream& out) {
         << rule << "\nRunning processes:\n";
     for (auto& p : procs) {
         auto st = p->state();
-        if (st == ProcState::FINISHED || st == ProcState::CRASHED || p->coreId() < 0) continue;
+        // On a core, or sleeping off the CPU after a SLEEP instruction.
+        const bool sleepingOffCpu = st == ProcState::SLEEPING && p->coreId() < 0;
+        if (st == ProcState::FINISHED || st == ProcState::CRASHED || (p->coreId() < 0 && !sleepingOffCpu)) continue;
         out << std::left << std::setw((int)w) << p->name() << p->createdAt() << "   "
-            << std::setw(10) << ("Core: " + std::to_string(p->coreId()))
+            << std::setw(10) << (sleepingOffCpu ? std::string("Sleeping") : "Core: " + std::to_string(p->coreId()))
             << p->pc() << " / " << p->totalInstructions() << "\n";
     }
 
